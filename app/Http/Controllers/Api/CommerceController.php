@@ -65,6 +65,33 @@ class CommerceController extends Controller
         return response()->json(['data' => $payment->depositRequest, 'payment' => $service->paymentData($payment)], 201);
     }
 
+    /**
+     * Bước kiểm tra trước khi đặt hàng / gửi lưu ký:
+     * tên phạm nhân + mã giam phải tồn tại trong DB thì FE mới cho đi tiếp.
+     */
+    public function validateRecipient(Request $request, CommerceService $service)
+    {
+        $data = $request->validate([
+            'recipient' => 'required|array',
+            'recipient.name' => 'required|string|max:255',
+            'recipient.prisoner_code' => 'required|string|max:100',
+        ]);
+        $prisoner = $service->findRecipient($request->user(), $data['recipient']['name'], $data['recipient']['prisoner_code']);
+
+        return response()->json([
+            'valid' => true,
+            'data' => [
+                'id' => $prisoner->id,
+                'name' => $prisoner->username,
+                'prisoner_code' => $prisoner->prisoner_code,
+                'birthday' => $prisoner->prisoner_birthday,
+                'gender' => $prisoner->prisoner_sex,
+                'address' => $prisoner->prisoner_address,
+                'group' => $prisoner->to?->value,
+            ],
+        ]);
+    }
+
     private function key(Request $request): string
     {
         return validator(['key' => $request->header('Idempotency-Key')], ['key' => 'required|string|max:100|regex:/^[A-Za-z0-9_-]+$/'])->validate()['key'];
@@ -92,10 +119,26 @@ class CommerceController extends Controller
         ];
     }
 
+    private const ORDER_STATUSES = ['AWAITING_PAYMENT', 'PAYMENT_RECEIVED', 'PREPARING', 'DELIVERED', 'CANCELLED'];
+
+    private const DEPOSIT_STATUSES = ['AWAITING_PAYMENT', 'CREDITED', 'CANCELLED'];
+
+    public function product(int $id)
+    {
+        $product = Product::with('productCategory:id,name')->where('is_active', true)
+            ->whereHas('productCategory', fn ($query) => $query->where('is_active', true))
+            ->findOrFail($id);
+
+        return response()->json(['data' => $product]);
+    }
+
     public function orders(Request $request, CommerceService $service)
     {
+        $filters = $request->validate(['status' => ['sometimes', Rule::in(self::ORDER_STATUSES)]]);
+
         return response()->json(Order::where('customer_id', $request->user()->id)
-            ->with(self::ORDER_RELATIONS)->latest()->paginate(20)
+            ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
+            ->with(self::ORDER_RELATIONS)->latest()->paginate(20)->withQueryString()
             ->through(fn (Order $order) => $this->orderData($order, $service)));
     }
 
@@ -116,12 +159,39 @@ class CommerceController extends Controller
 
     public function deposits(Request $request)
     {
-        return response()->json(DepositRequest::where('customer_id', $request->user()->id)->with('payment')->latest()->paginate(20));
+        $filters = $request->validate(['status' => ['sometimes', Rule::in(self::DEPOSIT_STATUSES)]]);
+
+        return response()->json(DepositRequest::where('customer_id', $request->user()->id)
+            ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
+            ->with('payment')->latest()->paginate(20)->withQueryString());
     }
 
     public function deposit(Request $request, int $id)
     {
         return response()->json(['data' => DepositRequest::where('customer_id', $request->user()->id)->with('payment')->findOrFail($id)]);
+    }
+
+    public function cancelOrder(Request $request, int $id, CommerceService $service)
+    {
+        $service->cancel($request->user(), 'order', $id);
+        $order = Order::with(self::ORDER_RELATIONS)->findOrFail($id);
+
+        return response()->json(['data' => $this->orderData($order, $service)]);
+    }
+
+    public function cancelDeposit(Request $request, int $id, CommerceService $service)
+    {
+        return response()->json(['data' => $service->cancel($request->user(), 'deposit', $id)->load('payment')]);
+    }
+
+    public function renewOrderPayment(Request $request, int $id, CommerceService $service)
+    {
+        return response()->json(['payment' => $service->paymentData($service->renewPayment($request->user(), 'order', $id))]);
+    }
+
+    public function renewDepositPayment(Request $request, int $id, CommerceService $service)
+    {
+        return response()->json(['payment' => $service->paymentData($service->renewPayment($request->user(), 'deposit', $id))]);
     }
 
     public function payment(Request $request, int $id, CommerceService $service)

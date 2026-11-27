@@ -10,8 +10,14 @@ class DepositRequest extends Model
 
     protected $casts = ['sender_details' => 'array', 'recipient_details' => 'array'];
 
+    /** Thanh toán mới nhất (mã QR đang dùng). */
     public function payment()
     {
-        return $this->hasOne(Payment::class);
+        return $this->hasOne(Payment::class)->latestOfMany();
+    }
+
+    public function payments()
+    {
+        return $this->hasMany(Payment::class);
     }
 }

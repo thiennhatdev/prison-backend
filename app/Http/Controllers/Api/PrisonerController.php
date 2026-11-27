@@ -13,7 +13,8 @@ class PrisonerController extends Controller
         return response()->json(
             Prisoner::published()
                 ->orderBy('id', 'desc')
-                ->get()
+                ->get(['id', 'username', 'prisoner_code', 'prisoner_sex', 'is_allow_visit', 'to'])
+                ->makeHidden(['translations', 'slugs'])
         );
     }
 

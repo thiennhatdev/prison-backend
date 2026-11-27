@@ -34,6 +34,9 @@ class CommerceTest extends TestCase
             $t->string('username')->nullable();
             $t->string('prisoner_code')->nullable();
             $t->json('phones');
+            $t->string('prisoner_sex')->nullable();
+            $t->boolean('is_allow_visit')->default(true);
+            $t->string('to')->nullable();
             $t->integer('position')->nullable();
             $t->softDeletes();
             $t->timestamps();
@@ -51,6 +54,7 @@ class CommerceTest extends TestCase
         (require database_path('migrations/2026_11_19_000000_add_commerce_form_fields.php'))->up();
         (require database_path('migrations/2026_11_19_000100_create_product_categories.php'))->up();
         (require database_path('migrations/2026_11_20_000000_add_bank_transaction_reconciliation.php'))->up();
+        (require database_path('migrations/2026_11_23_000000_allow_multiple_payments_per_record.php'))->up();
         config(['commerce.bank' => 'MB', 'commerce.account_number' => '12345', 'commerce.account_name' => 'TEST', 'commerce.webhook_key' => 'secret']);
         $this->withoutMiddleware(LogAccess::class);
     }
@@ -251,6 +255,173 @@ class CommerceTest extends TestCase
         $this->assertDatabaseHas('bank_transactions', ['sepay_id' => '1', 'status' => 'REVIEW', 'payment_id' => null]);
     }
 
+    public function test_admin_can_approve_expired_transfer_for_order_and_deposit(): void
+    {
+        $this->prisoner();
+        $customer = $this->customer();
+        $service = app(CommerceService::class);
+        $category = ProductCategory::create(['name' => 'Đồ uống']);
+        $product = Product::create(['name' => 'Sữa', 'price' => 16000, 'category_id' => $category->id]);
+        $order = $service->create($customer, 'order', $this->people() + ['items' => [['product_id' => $product->id, 'quantity' => 1]]], 'expired-order');
+        $deposit = $service->create($customer, 'deposit', $this->people() + ['amount' => 50000], 'expired-deposit');
+        foreach ([$order, $deposit] as $i => $payment) {
+            $payment->update(['expires_at' => now()->subMinute()]);
+            $service->receive($this->payload($payment, $i + 1));
+            $this->assertDatabaseHas('bank_transactions', ['sepay_id' => (string) ($i + 1), 'status' => 'REVIEW', 'reason' => 'PAYMENT_EXPIRED', 'payment_id' => $payment->id]);
+            $this->assertDatabaseHas('payments', ['id' => $payment->id, 'status' => 'REVIEW']);
+        }
+
+        $admin = new AdminUser(['role' => 'NEW', 'published' => true]);
+        $admin->id = 7;
+        $this->actingAs($admin, 'twill_users');
+        $this->post('/admin/commerce/transactions/1/approve-expired', ['note' => 'Đã xác minh sao kê, khách chuyển trễ.'])
+            ->assertSessionHasErrors('confirmed');
+        foreach ([1, 2] as $id) {
+            $this->post('/admin/commerce/transactions/'.$id.'/approve-expired', [
+                'note' => 'Đã xác minh sao kê, khách chuyển trễ.', 'confirmed' => '1',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        }
+
+        $this->assertDatabaseHas('orders', ['id' => $order->order_id, 'status' => 'PAYMENT_RECEIVED']);
+        $this->assertDatabaseHas('deposit_requests', ['id' => $deposit->deposit_request_id, 'status' => 'CREDITED']);
+        $this->assertDatabaseHas('prisoner_ledger_entries', ['deposit_request_id' => $deposit->deposit_request_id, 'bank_transaction_id' => 2, 'amount' => 50000]);
+        $this->assertDatabaseHas('payments', ['id' => $order->id, 'status' => 'PAID']);
+        $this->assertDatabaseHas('bank_transactions', ['sepay_id' => '1', 'status' => 'MATCHED', 'reason' => 'MANUALLY_APPROVED_EXPIRED', 'reconciled_by' => 7]);
+
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        $service->approveExpiredTransaction(2, 7, 'Không được cộng tiền hai lần.');
+    }
+
+    public function test_expired_transfer_with_wrong_amount_cannot_be_approved(): void
+    {
+        $this->prisoner();
+        $service = app(CommerceService::class);
+        $payment = $service->create($this->customer(), 'deposit', $this->people() + ['amount' => 50000], 'expired-wrong');
+        $payment->update(['expires_at' => now()->subMinute()]);
+        $payload = $this->payload($payment);
+        $service->receive($payload);
+        // Dữ liệu webhook bị sửa / sai số tiền so với thanh toán.
+        \App\Models\BankTransaction::where('sepay_id', '1')->update(['payload' => json_encode(['transferAmount' => 49000] + $payload)]);
+
+        try {
+            $service->approveExpiredTransaction(1, 7, 'Thử duyệt giao dịch sai số tiền.');
+            $this->fail('A mismatched expired transfer must not be approved.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        $this->assertDatabaseHas('deposit_requests', ['id' => $payment->deposit_request_id, 'status' => 'AWAITING_PAYMENT']);
+        $this->assertDatabaseCount('prisoner_ledger_entries', 0);
+    }
+
+    public function test_prisoner_list_requires_login_and_hides_relative_phones(): void
+    {
+        $this->prisoner();
+        $this->getJson('/api/prisoners')->assertUnauthorized();
+        Sanctum::actingAs($this->customer());
+        $response = $this->getJson('/api/prisoners')->assertOk()->assertJsonPath('0.prisoner_code', 'PN001');
+        $this->assertArrayNotHasKey('phones', $response->json('0'));
+    }
+
+    public function test_product_detail_and_history_status_filter(): void
+    {
+        $this->prisoner();
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $category = ProductCategory::create(['name' => 'Đồ uống']);
+        $product = Product::create(['name' => 'Sữa', 'price' => 16000, 'category_id' => $category->id]);
+        $hidden = Product::create(['name' => 'Ngừng bán', 'price' => 1000, 'category_id' => $category->id, 'is_active' => false]);
+        $this->getJson('/api/products/'.$product->id)->assertOk()->assertJsonPath('data.name', 'Sữa')->assertJsonPath('data.category', 'Đồ uống');
+        $this->getJson('/api/products/'.$hidden->id)->assertNotFound();
+
+        $service = app(CommerceService::class);
+        $first = $service->create($customer, 'order', $this->people() + ['items' => [['product_id' => $product->id, 'quantity' => 1]]], 'filter-1');
+        $service->create($customer, 'order', $this->people() + ['items' => [['product_id' => $product->id, 'quantity' => 2]]], 'filter-2');
+        $service->cancel($customer, 'order', $first->order_id);
+        $this->getJson('/api/orders?status=CANCELLED')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $first->order_id);
+        $this->getJson('/api/orders?status=AWAITING_PAYMENT')->assertOk()->assertJsonCount(1, 'data');
+        $this->getJson('/api/orders?status=WRONG')->assertUnprocessable()->assertJsonValidationErrors('status');
+        $service->create($customer, 'deposit', $this->people() + ['amount' => 50000], 'filter-3');
+        $this->getJson('/api/deposit-requests?status=CREDITED')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/deposit-requests?status=AWAITING_PAYMENT')->assertOk()->assertJsonCount(1, 'data');
+    }
+
+    public function test_customer_can_cancel_unpaid_order_and_deposit_only(): void
+    {
+        $this->prisoner();
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $service = app(CommerceService::class);
+        $category = ProductCategory::create(['name' => 'Đồ uống']);
+        $product = Product::create(['name' => 'Sữa', 'price' => 16000, 'category_id' => $category->id]);
+        $order = $service->create($customer, 'order', $this->people() + ['items' => [['product_id' => $product->id, 'quantity' => 1]]], 'cancel-order');
+        $deposit = $service->create($customer, 'deposit', $this->people() + ['amount' => 50000], 'cancel-deposit');
+
+        $this->postJson('/api/orders/'.$order->order_id.'/cancel')->assertOk()->assertJsonPath('data.status', 'CANCELLED')
+            ->assertJsonPath('data.payment.status', 'CANCELLED');
+        $this->postJson('/api/orders/'.$order->order_id.'/cancel')->assertOk(); // gọi lại không lỗi
+        // Khách vẫn chuyển tiền vào mã đã hủy: không ghi nhận, chờ admin xử lý.
+        $service->receive($this->payload($order, 1));
+        $this->assertDatabaseHas('bank_transactions', ['sepay_id' => '1', 'status' => 'REVIEW', 'reason' => 'PAYMENT_CANCELLED']);
+        $this->assertDatabaseHas('orders', ['id' => $order->order_id, 'status' => 'CANCELLED']);
+
+        // Lưu ký đã nhận tiền thì không được hủy.
+        $service->receive($this->payload($deposit, 2));
+        $this->postJson('/api/deposit-requests/'.$deposit->deposit_request_id.'/cancel')->assertStatus(409);
+        $this->assertDatabaseHas('deposit_requests', ['id' => $deposit->deposit_request_id, 'status' => 'CREDITED']);
+
+        $other = Customer::create(['phone' => '0999999999', 'role' => 'NEW', 'is_active' => true]);
+        $mine = $service->create($customer, 'deposit', $this->people() + ['amount' => 60000], 'cancel-deposit-2');
+        Sanctum::actingAs($other);
+        $this->postJson('/api/deposit-requests/'.$mine->deposit_request_id.'/cancel')->assertNotFound();
+    }
+
+    public function test_expired_payment_can_be_renewed_and_old_code_goes_to_review(): void
+    {
+        $this->prisoner();
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $service = app(CommerceService::class);
+        $category = ProductCategory::create(['name' => 'Đồ uống']);
+        $product = Product::create(['name' => 'Sữa', 'price' => 16000, 'category_id' => $category->id]);
+        $old = $service->create($customer, 'order', $this->people() + ['items' => [['product_id' => $product->id, 'quantity' => 2]]], 'renew-order');
+
+        // Còn hạn: trả lại đúng QR hiện tại.
+        $this->postJson('/api/orders/'.$old->order_id.'/renew-payment')->assertOk()->assertJsonPath('payment.id', $old->id);
+
+        $old->update(['expires_at' => now()->subMinute()]);
+        $response = $this->postJson('/api/orders/'.$old->order_id.'/renew-payment')->assertOk()
+            ->assertJsonPath('payment.amount', 32000)->assertJsonPath('payment.is_expired', false);
+        $newId = $response->json('payment.id');
+        $this->assertNotSame($old->id, $newId);
+        $this->assertNotSame($old->code, $response->json('payment.code'));
+        $this->assertDatabaseHas('payments', ['id' => $old->id, 'status' => 'EXPIRED']);
+        $this->getJson('/api/orders/'.$old->order_id)->assertJsonPath('data.payment.id', $newId);
+        $this->postJson('/api/orders/'.$old->order_id.'/renew-payment')->assertOk()->assertJsonPath('payment.id', $newId);
+
+        $service->receive($this->payload($old, 1));
+        $this->assertDatabaseHas('bank_transactions', ['sepay_id' => '1', 'status' => 'REVIEW', 'reason' => 'PAYMENT_EXPIRED']);
+        $service->receive($this->payload(Payment::findOrFail($newId), 2));
+        $this->assertDatabaseHas('payments', ['id' => $newId, 'status' => 'PAID']);
+        $this->assertDatabaseHas('orders', ['id' => $old->order_id, 'status' => 'PAYMENT_RECEIVED']);
+        // Đơn đã nhận tiền: không được duyệt thêm khoản chuyển trễ vào mã cũ, không tạo QR mới.
+        $this->postJson('/api/orders/'.$old->order_id.'/renew-payment')->assertStatus(409);
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        $service->approveExpiredTransaction(1, 7, 'Không được ghi nhận hai lần.');
+    }
+
+    public function test_deposit_renewal_is_blocked_when_late_transfer_is_waiting_for_review(): void
+    {
+        $this->prisoner();
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $service = app(CommerceService::class);
+        $deposit = $service->create($customer, 'deposit', $this->people() + ['amount' => 50000], 'renew-deposit');
+        $deposit->update(['expires_at' => now()->subMinute()]);
+        $service->receive($this->payload($deposit));
+        $this->postJson('/api/deposit-requests/'.$deposit->deposit_request_id.'/renew-payment')->assertStatus(409);
+        $this->assertDatabaseCount('payments', 1);
+    }
+
     public function test_vietinbank_qr_contains_sevqr_and_the_order_code(): void
     {
         $payment = new Payment(['bank' => 'VietinBank', 'account_number' => '12345', 'amount' => 16000, 'code' => 'DH'.str_repeat('A', 20), 'status' => 'PENDING', 'expires_at' => now()->addMinutes(30)]);
@@ -393,6 +564,27 @@ class CommerceTest extends TestCase
         $this->withHeader('Idempotency-Key', 'deposit-wrong-name')->postJson('/api/deposit-requests', $data)
             ->assertUnprocessable()->assertJsonValidationErrors('recipient.name');
         $this->assertDatabaseCount('deposit_requests', 1);
+    }
+
+    public function test_validate_recipient_requires_existing_prisoner_name_and_code(): void
+    {
+        $customer = $this->customer();
+        $this->prisoner();
+        Sanctum::actingAs($customer);
+
+        foreach (['/api/orders/validate-recipient', '/api/deposit-requests/validate-recipient'] as $url) {
+            $this->postJson($url, ['recipient' => ['name' => '  trần   văn b ', 'prisoner_code' => 'PN001']])
+                ->assertOk()->assertJsonPath('valid', true)->assertJsonPath('data.prisoner_code', 'PN001');
+            $this->postJson($url, ['recipient' => ['name' => 'Trần Văn B', 'prisoner_code' => 'WRONG']])
+                ->assertUnprocessable()->assertJsonValidationErrors('recipient.prisoner_code');
+            $this->postJson($url, ['recipient' => ['name' => 'Lê Văn B', 'prisoner_code' => 'PN001']])
+                ->assertUnprocessable()->assertJsonValidationErrors('recipient.name');
+            $this->postJson($url, [])->assertUnprocessable()->assertJsonValidationErrors(['recipient.name', 'recipient.prisoner_code']);
+        }
+
+        Sanctum::actingAs(Customer::create(['phone' => '0999999999', 'role' => 'NEW', 'is_active' => true]));
+        $this->postJson('/api/orders/validate-recipient', ['recipient' => ['name' => 'Trần Văn B', 'prisoner_code' => 'PN001']])
+            ->assertForbidden();
     }
 
     public function test_order_rejects_recipient_name_that_does_not_match_prisoner(): void

@@ -8,7 +8,8 @@ use App\Http\Controllers\Api\PrisonRuleController;
 use App\Http\Controllers\Api\SurveyController;
 use App\Http\Controllers\Admin\CustomerController;
 
-Route::get('/prisoners', [PrisonerController::class, 'index']);
+// Cần đăng nhập; không trả số điện thoại / địa chỉ / ngày sinh (xem PrisonerController).
+Route::middleware(['auth:sanctum', 'role:CUSTOMER,GATE,NEW'])->get('/prisoners', [PrisonerController::class, 'index']);
 
 
 Route::post('/auth/login', [AuthController::class, 'login']);
@@ -61,11 +62,18 @@ Route::middleware(['auth:sanctum', 'role:NEW'])->group(function () {
     $controller = \App\Http\Controllers\Api\CommerceController::class;
     Route::get('/product-categories', [$controller, 'categories']);
     Route::get('/products', [$controller, 'products']);
+    Route::get('/products/{id}', [$controller, 'product'])->whereNumber('id');
+    Route::post('/orders/validate-recipient', [$controller, 'validateRecipient']);
     Route::post('/orders', [$controller, 'createOrder']);
     Route::get('/orders', [$controller, 'orders']);
-    Route::get('/orders/{id}', [$controller, 'order']);
+    Route::get('/orders/{id}', [$controller, 'order'])->whereNumber('id');
+    Route::post('/orders/{id}/cancel', [$controller, 'cancelOrder'])->whereNumber('id');
+    Route::post('/orders/{id}/renew-payment', [$controller, 'renewOrderPayment'])->whereNumber('id');
+    Route::post('/deposit-requests/validate-recipient', [$controller, 'validateRecipient']);
     Route::post('/deposit-requests', [$controller, 'createDeposit']);
     Route::get('/deposit-requests', [$controller, 'deposits']);
-    Route::get('/deposit-requests/{id}', [$controller, 'deposit']);
+    Route::get('/deposit-requests/{id}', [$controller, 'deposit'])->whereNumber('id');
+    Route::post('/deposit-requests/{id}/cancel', [$controller, 'cancelDeposit'])->whereNumber('id');
+    Route::post('/deposit-requests/{id}/renew-payment', [$controller, 'renewDepositPayment'])->whereNumber('id');
     Route::get('/payments/{id}', [$controller, 'payment']);
 });

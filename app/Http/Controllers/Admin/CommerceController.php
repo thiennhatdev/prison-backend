@@ -25,7 +25,7 @@ class CommerceController extends Controller
         $query = match ($section) {
             'orders' => Order::with('items', 'payment'),
             'deposits' => DepositRequest::with('payment'),
-            'transactions' => BankTransaction::query(),
+            'transactions' => BankTransaction::with('payment'),
             'ledger' => PrisonerLedgerEntry::query(),
             'categories' => ProductCategory::withCount('products'),
             'products' => Product::with('productCategory'),
@@ -124,5 +124,18 @@ class CommerceController extends Controller
         $service->reconcileOrder($id, $data['payment_code'] ?? $data['order_id'], $request->user('twill_users')->id, $data['note']);
 
         return back()->with('success', 'Đã ghép giao dịch với đơn hàng và ghi nhận thanh toán.');
+    }
+
+    public function approveExpiredTransaction(Request $request, int $id, CommerceService $service)
+    {
+        $data = $request->validate([
+            'note' => 'required|string|min:10|max:500',
+            'confirmed' => 'accepted',
+        ]);
+        $payment = $service->approveExpiredTransaction($id, $request->user('twill_users')->id, $data['note']);
+
+        return back()->with('success', $payment->order_id
+            ? 'Đã duyệt giao dịch quá hạn và xác nhận đơn hàng.'
+            : 'Đã duyệt giao dịch quá hạn và cộng tiền lưu ký cho phạm nhân.');
     }
 }

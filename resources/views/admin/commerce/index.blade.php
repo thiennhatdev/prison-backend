@@ -5,7 +5,7 @@
 @section('customPageContent')
 @php
     $sections = ['orders'=>'Đơn hàng','deposits'=>'Tiền lưu ký','transactions'=>'Giao dịch ngân hàng','ledger'=>'Sổ lưu ký','categories'=>'Danh mục mặt hàng','products'=>'Mặt hàng'];
-    $statuses = ['AWAITING_PAYMENT'=>'Chờ thanh toán','PENDING'=>'Chờ thanh toán','PAID'=>'Đã nhận tiền','PAYMENT_RECEIVED'=>'Đã nhận tiền','PREPARING'=>'Đang chuẩn bị','DELIVERED'=>'Đã giao hàng','CREDITED'=>'Đã ghi có','MATCHED'=>'Đã đối soát','REVIEW'=>'Cần đối soát'];
+    $statuses = ['AWAITING_PAYMENT'=>'Chờ thanh toán','PENDING'=>'Chờ thanh toán','PAID'=>'Đã nhận tiền','PAYMENT_RECEIVED'=>'Đã nhận tiền','PREPARING'=>'Đang chuẩn bị','DELIVERED'=>'Đã giao hàng','CREDITED'=>'Đã ghi có','MATCHED'=>'Đã đối soát','REVIEW'=>'Cần đối soát','CANCELLED'=>'Đã hủy','EXPIRED'=>'Hết hạn'];
 @endphp
 <div class="commerce-page">
 <span class="commerce-eyebrow">QUẢN LÝ GIAO DỊCH</span>
@@ -37,7 +37,7 @@
 <input type="hidden" name="is_active" value="1"><button type="submit">Thêm</button>
 </form></div>
 @elseif(in_array($section, ['orders','deposits','transactions']))
-<div class="commerce-panel"><form class="commerce-form" method="GET"><input type="hidden" name="section" value="{{ $section }}"><label>Trạng thái<select name="status"><option value="">Tất cả trạng thái</option>@foreach(($section === "orders" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "DELIVERED"] : ($section === "deposits" ? ["AWAITING_PAYMENT", "CREDITED"] : ["MATCHED", "REVIEW"])) as $status)<option value="{{ $status }}" @selected(request("status") === $status)>{{ $statuses[$status] }}</option>@endforeach</select></label><button type="submit">Lọc kết quả</button><a class="commerce-reset" href="{{ route('admin.commerce.index',['section'=>$section]) }}">Xóa lọc</a></form></div>
+<div class="commerce-panel"><form class="commerce-form" method="GET"><input type="hidden" name="section" value="{{ $section }}"><label>Trạng thái<select name="status"><option value="">Tất cả trạng thái</option>@foreach(($section === "orders" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "DELIVERED", "CANCELLED"] : ($section === "deposits" ? ["AWAITING_PAYMENT", "CREDITED", "CANCELLED"] : ["MATCHED", "REVIEW"])) as $status)<option value="{{ $status }}" @selected(request("status") === $status)>{{ $statuses[$status] }}</option>@endforeach</select></label><button type="submit">Lọc kết quả</button><a class="commerce-reset" href="{{ route('admin.commerce.index',['section'=>$section]) }}">Xóa lọc</a></form></div>
 @endif
 <div class="commerce-summary"><h2>{{ $sections[$section] }}</h2><span class="commerce-count">{{ number_format($records->total(), 0, ",", ".") }} bản ghi</span></div>
 <div class="commerce-table"><table>
@@ -90,6 +90,13 @@ Phạm nhân #{{ $record->prisoner_id }}
 <label>Ghi chú đối soát <input name="note" maxlength="500" minlength="10" required placeholder="Đã kiểm tra sao kê và người chuyển"></label>
 <label class="commerce-confirmation"><input name="confirmed" type="checkbox" value="1" required> Đã đối chiếu sao kê và xác nhận đúng đơn</label>
 <button>Ghi nhận thanh toán</button></form>
+@endif
+@if($section === 'transactions' && $record->status === 'REVIEW' && $record->reason === 'PAYMENT_EXPIRED' && $record->payment_id)
+<form class="commerce-action commerce-reconcile" method="POST" action="{{ route('admin.commerce.transaction.approve-expired', $record->id) }}">@csrf
+<p>Chuyển khoản sau khi mã QR hết hạn cho thanh toán #{{ $record->payment_id }}{{ $record->payment ? ' ('.$record->payment->code.', '.number_format($record->payment->amount, 0, ',', '.').' VNĐ)' : '' }}.</p>
+<label>Ghi chú duyệt <input name="note" maxlength="500" minlength="10" required placeholder="Đã kiểm tra sao kê, đúng người chuyển"></label>
+<label class="commerce-confirmation"><input name="confirmed" type="checkbox" value="1" required> Đã đối chiếu sao kê, đồng ý ghi nhận giao dịch quá hạn</label>
+<button>Duyệt giao dịch quá hạn</button></form>
 @endif
 @if($section === 'orders' && in_array($record->status, ['PAYMENT_RECEIVED','PAID','PREPARING']))
 @if(in_array($record->status, ['PAYMENT_RECEIVED','PAID']))

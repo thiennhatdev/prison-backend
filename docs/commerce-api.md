@@ -31,6 +31,8 @@ Tài liệu nguồn: https://docs.sepay.vn/tich-hop-webhooks.html
 
 ## Xác thực và quyền
 
+`GET /api/prisoners` yêu cầu đăng nhập (role `CUSTOMER`, `GATE` hoặc `NEW`) và chỉ trả `id`, `username`, `prisoner_code`, `prisoner_sex`, `is_allow_visit`, `to`; không trả số điện thoại, địa chỉ, ngày sinh.
+
 API frontend dùng `Authorization: Bearer TOKEN`, `Accept: application/json`.
 Chỉ tài khoản có role `NEW` đang hoạt động được truy cập các API sản phẩm, đơn hàng, lưu ký và thanh toán bên dưới. Quản trị viên có thể gán role `NEW` trong mục User của admin. Khi tạo đơn/gửi tiền, số điện thoại phải có trong `phones` của đúng phạm nhân đã được xuất bản; chuẩn hóa đầu 84 thành 0.
 Danh sách/chi tiết đơn, lưu ký, thanh toán chỉ trả bản ghi của tài khoản hiện tại.
@@ -44,12 +46,19 @@ Nội dung chuyển khoản phải dùng `payment.transfer_content` do API trả
 |---|---|---|
 | GET | /api/product-categories | Danh mục đang hiển thị, sắp xếp theo `position` và `name` |
 | GET | /api/products | Hàng đang bán, 30 mục/trang; lọc `?category_id=1&search=nước` |
+| GET | /api/products/{id} | Chi tiết một mặt hàng đang bán (404 nếu ngừng bán hoặc danh mục bị ẩn) |
+| POST | /api/orders/validate-recipient | Kiểm tra tên + mã giam phạm nhân trước khi đặt hàng |
 | POST | /api/orders | Tạo đơn, trả `data` và `payment` |
-| GET | /api/orders | Đơn của tôi, 20 mục/trang |
+| GET | /api/orders | Đơn của tôi, 20 mục/trang; lọc `?status=` |
 | GET | /api/orders/{id} | Chi tiết đơn, mặt hàng và thanh toán |
+| POST | /api/orders/{id}/cancel | Hủy đơn chưa thanh toán |
+| POST | /api/orders/{id}/renew-payment | Tạo lại mã QR khi mã cũ hết hạn |
+| POST | /api/deposit-requests/validate-recipient | Kiểm tra tên + mã giam phạm nhân trước khi gửi lưu ký |
 | POST | /api/deposit-requests | Tạo yêu cầu gửi tiền, trả `data` và `payment` |
-| GET | /api/deposit-requests | Lịch sử yêu cầu của tôi, 20 mục/trang |
+| GET | /api/deposit-requests | Lịch sử yêu cầu của tôi, 20 mục/trang; lọc `?status=` |
 | GET | /api/deposit-requests/{id} | Chi tiết yêu cầu |
+| POST | /api/deposit-requests/{id}/cancel | Hủy yêu cầu lưu ký chưa thanh toán |
+| POST | /api/deposit-requests/{id}/renew-payment | Tạo lại mã QR khi mã cũ hết hạn |
 | GET | /api/payments/{id} | Thông tin thanh toán và QR |
 | POST | /api/webhooks/sepay | Nhận giao dịch SePay |
 
@@ -86,11 +95,25 @@ POST tạo đơn/yêu cầu bắt buộc header `Idempotency-Key`, tối đa 100
 
 `key` trong body tạo đơn là mã chuyển khoản do frontend tạo (tiền tố `DH` và 6–20 chữ/số). Nếu gửi trường này, backend lưu đúng mã đó vào `payment.code` và trả `payment.transfer_content`/`payment.qr_url` chứa cùng mã. Nếu không gửi, backend tự sinh mã. `key` trong body khác với header `Idempotency-Key` dùng để chống tạo đơn lặp; nội dung chuyển khoản phải khớp `payment.transfer_content` trong response.
 
-`sender` và `recipient` bắt buộc; FE không cần gửi `prisoner_id`. Backend tìm hồ sơ đã xuất bản bằng `recipient.prisoner_code` (số giam) và tên cuối trong `recipient.name`, cùng cách đối chiếu với API đặt lịch thăm gặp. Sau đó backend kiểm tra số điện thoại tài khoản có trong hồ sơ phạm nhân và tự gắn `prisoner_id` nội bộ. Không tìm thấy hoặc trùng nhiều hồ sơ thì trả 422; tài khoản không được phép gửi cho phạm nhân đó thì trả 403. `sender.identity_number` là CMND 9 số hoặc CCCD 12 số; `sender.phone` phải trùng số tài khoản đăng nhập. `recipient.gender` nhận `MALE` hoặc `FEMALE`; `recipient.group` nhận mã tổ `TO_1` đến `TO_7`, `TO_NU` hoặc `UNKNOWN`. Các thông tin này được lưu lại trong `sender_details`, `recipient_details` của đơn để đối chiếu sau này. `subcamp` là tên phân trại nhập từ form vì hồ sơ phạm nhân chưa có trường này.
+`sender` và `recipient` bắt buộc; FE không cần gửi `prisoner_id`. Backend tìm hồ sơ đã xuất bản bằng `recipient.prisoner_code` (số giam) và **đầy đủ họ tên** trong `recipient.name` (không phân biệt hoa thường, bỏ khoảng trắng thừa). Sau đó backend kiểm tra số điện thoại tài khoản có trong hồ sơ phạm nhân và tự gắn `prisoner_id` nội bộ. Không tìm thấy hoặc trùng nhiều hồ sơ thì trả 422; tài khoản không được phép gửi cho phạm nhân đó thì trả 403. `sender.identity_number` là CMND 9 số hoặc CCCD 12 số; `sender.phone` phải trùng số tài khoản đăng nhập. `recipient.gender` nhận `MALE` hoặc `FEMALE`; `recipient.group` nhận mã tổ `TO_1` đến `TO_7`, `TO_NU` hoặc `UNKNOWN`. Các thông tin này được lưu lại trong `sender_details`, `recipient_details` của đơn để đối chiếu sau này. `subcamp` là tên phân trại nhập từ form vì hồ sơ phạm nhân chưa có trường này.
 
 Giá được lấy từ database, lưu snapshot tên và giá. Không nhận giá/tổng tiền từ client.
 Tối đa 100 loại hàng khác nhau, mỗi loại 1–100 đơn vị. Tổng đơn tối đa 100.000.000 VNĐ.
 Mặt hàng trả thêm `category_id`, `category` (tên danh mục), `product_category` và `image_url` (có thể null). FE lấy ID từ `/api/product-categories` rồi truyền `category_id` khi lọc; tham số cũ `category` theo tên vẫn được hỗ trợ. Admin quản lý danh mục riêng, sau đó chọn danh mục khi tạo/sửa mặt hàng. Ảnh được tải trực tiếp lên bằng trường `image` trong form `multipart/form-data` (JPEG, PNG hoặc WebP, tối đa 5 MB); backend lưu trên đĩa `public` và trả URL qua `image_url`. Khi triển khai môi trường mới, chạy `php artisan storage:link` để ảnh truy cập được qua `/storage`. Danh mục bị ẩn sẽ không xuất hiện trong API và mặt hàng thuộc danh mục ấy cũng không được bán. Chưa quản lý tồn kho hoặc giữ hàng.
+
+### Kiểm tra phạm nhân trước khi đặt hàng / gửi lưu ký
+
+`POST /api/orders/validate-recipient` hoặc `POST /api/deposit-requests/validate-recipient` (cùng quy tắc):
+
+```json
+{ "recipient": { "name": "Trần Văn B", "prisoner_code": "PN001" } }
+```
+
+- 200: `{"valid": true, "data": {"id", "name", "prisoner_code", "birthday", "gender", "address", "group"}}`, FE có thể dùng để điền sẵn form.
+- 422: lỗi ở `recipient.prisoner_code` (không có mã giam hoặc trùng nhiều hồ sơ) hoặc `recipient.name` (tên không khớp mã giam).
+- 403: số điện thoại tài khoản không có trong hồ sơ phạm nhân.
+
+API tạo đơn/lưu ký vẫn kiểm tra lại đúng quy tắc này, FE không thể bỏ qua.
 
 ### Tạo yêu cầu gửi tiền
 
@@ -117,17 +140,38 @@ Số tiền nguyên VNĐ từ 1.000 đến 100.000.000. Đây là giới hạn k
 Frontend hiển thị QR và thông tin chuyển khoản, đọc `/api/payments/{id}` định kỳ (ví dụ 5 giây) khi đang chờ; dừng khi đã PAID, REVIEW, hết hạn hoặc rời trang.
 Chỉ trạng thái từ backend xác nhận thanh toán.
 
+### Lọc lịch sử
+
+- `GET /api/orders?status=`: `AWAITING_PAYMENT`, `PAYMENT_RECEIVED`, `PREPARING`, `DELIVERED`, `CANCELLED`.
+- `GET /api/deposit-requests?status=`: `AWAITING_PAYMENT`, `CREDITED`, `CANCELLED`.
+- Giá trị khác trả 422.
+
+### Hủy đơn / yêu cầu lưu ký
+
+`POST /api/orders/{id}/cancel`, `POST /api/deposit-requests/{id}/cancel`, không cần body. Chỉ hủy được khi đơn/yêu cầu còn `AWAITING_PAYMENT` và **chưa có giao dịch chuyển khoản nào** gắn với nó; ngược lại trả 409. Gọi lại khi đã hủy vẫn trả 200. Sau khi hủy, đơn/yêu cầu và các thanh toán chuyển sang `CANCELLED`. Nếu khách vẫn chuyển tiền vào mã đã hủy, giao dịch vào `REVIEW` với lý do `PAYMENT_CANCELLED`, không tự ghi nhận.
+
+### Tạo lại mã QR
+
+`POST /api/orders/{id}/renew-payment`, `POST /api/deposit-requests/{id}/renew-payment`, không cần body, trả `{"payment": {...}}` cùng cấu trúc như khi tạo đơn.
+
+- QR hiện tại còn hạn: trả lại đúng QR đó (an toàn khi bấm nhiều lần).
+- QR đã hết hạn: mã cũ chuyển `EXPIRED`, tạo thanh toán mới với mã chuyển khoản mới (cùng số tiền) và hạn mới. `data.payment` của đơn/yêu cầu luôn là thanh toán mới nhất.
+- Trả 409 nếu đơn/yêu cầu không còn chờ thanh toán, hoặc đã có giao dịch chuyển khoản đang chờ đối soát (tránh khách trả tiền hai lần).
+- Tiền chuyển trễ vào mã cũ vào `REVIEW` với lý do `PAYMENT_EXPIRED`, admin duyệt như mục bên dưới.
+
 ## Trạng thái và ghi sổ
 
-- Thanh toán: `PENDING`, `PAID`, `REVIEW`. Hết hạn được tính từ `expires_at`, hiển thị qua `is_expired`; không có job tự đổi trạng thái.
+- Thanh toán: `PENDING`, `PAID`, `REVIEW`, `EXPIRED` (đã được thay bằng QR mới), `CANCELLED`. Hết hạn được tính từ `expires_at`, hiển thị qua `is_expired`; không có job tự đổi trạng thái. Một đơn/yêu cầu có thể có nhiều thanh toán (sau khi tạo lại QR), chỉ tối đa một thanh toán được ghi nhận.
 - Đơn hàng: `AWAITING_PAYMENT` → `PAYMENT_RECEIVED` (Đã nhận tiền khi webhook SePay khớp hoặc cán bộ đối soát thủ công) → `DELIVERED` (Đã giao hàng sau khi cán bộ xác nhận). Cán bộ có thể chọn bước `PREPARING` (Đang chuẩn bị) trước khi xác nhận giao hàng. Bản ghi thanh toán vẫn dùng `PAID`.
 - Lưu ký: `AWAITING_PAYMENT` → `CREDITED` sau khi nhận đúng tiền. Không cần cán bộ duyệt.
+- Đơn hàng và lưu ký có thể chuyển `AWAITING_PAYMENT` → `CANCELLED` khi khách hủy.
 - Giao dịch: `MATCHED` hoặc `REVIEW`; `RECEIVED` chỉ tồn tại bên trong transaction xử lý.
 
 Webhook yêu cầu mã, tài khoản, chiều tiền và số tiền khớp, yêu cầu còn hạn và PENDING.
 Thanh toán, đơn/yêu cầu và bút toán ghi có cập nhật trong một DB transaction.
 `sepay_id` duy nhất chống xử lý lại. Mỗi yêu cầu lưu ký và mỗi giao dịch chỉ có tối đa một bút toán.
 Webhook tự ghép khi tìm được duy nhất một mã thanh toán trong `code` hoặc `content`, sau đó kiểm tra tài khoản nhận, số tiền, chiều giao dịch và hạn thanh toán. Giao dịch thiếu mã đúng được giữ ở `REVIEW` với lý do `UNKNOWN_PAYMENT`; không tự ghép theo số tiền vì nhiều đơn có thể cùng số tiền. Quản trị viên có thể đối chiếu sao kê rồi nhập `payment.code` hiển thị trên đơn hàng và ghi chú ở tab Giao dịch ngân hàng để ghép thủ công. Thao tác này chỉ áp dụng cho giao dịch `UNKNOWN_PAYMENT` và kiểm tra lại tài khoản nhận, số tiền, trạng thái đơn, giao dịch đã ghép và tài khoản phụ trước khi cập nhật.
+Giao dịch `PAYMENT_EXPIRED` (khách chuyển sau khi QR hết hạn) có nút **Duyệt giao dịch quá hạn**: admin nhập ghi chú, xác nhận đã đối chiếu sao kê. Backend chỉ ghi nhận khi đúng tài khoản nhận, đúng số tiền, đơn/yêu cầu vẫn `AWAITING_PAYMENT` và chưa có thanh toán nào khác của đơn được ghi nhận; khi duyệt, đơn chuyển `PAYMENT_RECEIVED` hoặc lưu ký được ghi có, QR mới còn chờ (nếu có) chuyển `EXPIRED`. Giao dịch được đánh dấu `MATCHED` / `MANUALLY_APPROVED_EXPIRED`.
 Đơn thanh toán riêng; không trừ tiền lưu ký. Bản này là sổ nhận tiền lưu ký, chưa triển khai các nghiệp vụ chi/rút/hoàn tiền hoặc số dư khả dụng.
 
 Khoản thiếu/thừa, mã không rõ, tài khoản sai, tiền ra, đã thanh toán hoặc quá hạn được giữ ở REVIEW, không cộng tiền tự động. Không tự gộp nhiều khoản chuyển thiếu. Nếu thanh toán PENDING nhận khoản khớp mã nhưng lệch tiền/quá hạn, chuyển thanh toán sang REVIEW; đơn/yêu cầu vẫn chờ, frontend/admin phải đọc thêm trạng thái payment.

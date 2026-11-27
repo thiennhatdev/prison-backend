@@ -25,8 +25,14 @@ class Order extends Model
         return $this->hasMany(OrderItem::class);
     }
 
+    /** Thanh toán mới nhất (mã QR đang dùng). */
     public function payment()
     {
-        return $this->hasOne(Payment::class);
+        return $this->hasOne(Payment::class)->latestOfMany();
+    }
+
+    public function payments()
+    {
+        return $this->hasMany(Payment::class);
     }
 }

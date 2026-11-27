@@ -38,23 +38,7 @@ class CommerceService
                 throw ValidationException::withMessages(['sender.phone' => 'Số điện thoại người gửi phải khớp tài khoản đăng nhập.']);
             }
 
-            $recipient = $data['recipient'];
-            $candidates = Prisoner::published()->where('prisoner_code', $recipient['prisoner_code'])->get();
-            if ($candidates->isEmpty()) {
-                throw ValidationException::withMessages(['recipient.prisoner_code' => 'Không tìm thấy phạm nhân có số giam này.']);
-            }
-            $lastName = fn (string $name) => mb_strtolower(Str::of($name)->trim()->afterLast(' ')->toString());
-            $candidates = $candidates->filter(fn (Prisoner $prisoner) => $lastName($recipient['name']) === $lastName((string) $prisoner->username));
-            if ($candidates->isEmpty()) {
-                throw ValidationException::withMessages(['recipient.name' => 'Họ tên không khớp số giam đã nhập.']);
-            }
-            $candidates = $candidates->filter(fn (Prisoner $prisoner) => $phone && collect($prisoner->phones ?? [])
-                ->contains(fn ($entry) => $normalize($entry['phone'] ?? '') === $phone));
-            abort_unless($candidates->isNotEmpty(), 403, 'Bạn không được phép gửi tiền hoặc đặt hàng cho phạm nhân này.');
-            if ($candidates->count() > 1) {
-                throw ValidationException::withMessages(['recipient.prisoner_code' => 'Có nhiều phạm nhân trùng thông tin. Vui lòng liên hệ quản trị viên.']);
-            }
-            $prisoner = $candidates->first();
+            $prisoner = $this->findRecipient($customer, $data['recipient']['name'], $data['recipient']['prisoner_code']);
 
             $attributes = [
                 'customer_id' => $customer->id,
@@ -139,8 +123,11 @@ class CommerceService
                 $reason ??= match (true) {
                     $payload['accountNumber'] !== $payment->account_number => 'WRONG_ACCOUNT',
                     ! empty($payload['subAccount']) => 'UNSUPPORTED_SUB_ACCOUNT',
+                    $payment->status === 'EXPIRED' => 'PAYMENT_EXPIRED',
+                    $payment->status === 'CANCELLED' => 'PAYMENT_CANCELLED',
                     $payment->status !== 'PENDING' => 'PAYMENT_ALREADY_PROCESSED',
                     $payment->expires_at->isPast() => 'PAYMENT_EXPIRED',
+                    $this->lockRecord($payment)->status !== 'AWAITING_PAYMENT' => 'PAYMENT_ALREADY_PROCESSED',
                     (int) $payload['transferAmount'] !== $payment->amount => 'AMOUNT_MISMATCH',
                     default => null,
                 };
@@ -177,7 +164,7 @@ class CommerceService
 
             $payment = Payment::where(is_int($orderReference) ? 'order_id' : 'code',
                 is_int($orderReference) ? $orderReference : strtoupper($orderReference))
-                ->lockForUpdate()->firstOrFail();
+                ->latest('id')->lockForUpdate()->firstOrFail();
             $order = Order::whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
             abort_unless($order->status === 'AWAITING_PAYMENT' && $payment->status === 'PENDING'
                 && ! BankTransaction::where('payment_id', $payment->id)->exists(), 409, 'Đơn đã có giao dịch hoặc không còn chờ thanh toán.');
@@ -198,6 +185,171 @@ class CommerceService
         }, 3);
     }
 
+    /**
+     * Tìm phạm nhân theo họ tên + mã giam. Ném lỗi validate nếu không tồn tại,
+     * 403 nếu tài khoản không có quyền gửi cho phạm nhân này.
+     */
+    public function findRecipient(Customer $customer, string $name, string $code): Prisoner
+    {
+        $normalizePhone = fn ($phone) => preg_replace('/^84/', '0', preg_replace('/\D/', '', (string) $phone));
+        $normalizeName = function (?string $value): string {
+            $value = (string) $value;
+            if (class_exists(\Normalizer::class)) {
+                $value = \Normalizer::normalize($value, \Normalizer::FORM_C) ?: $value;
+            }
+
+            return mb_strtolower(Str::squish($value));
+        };
+
+        $candidates = Prisoner::published()->where('prisoner_code', trim($code))->get();
+        if ($candidates->isEmpty()) {
+            throw ValidationException::withMessages(['recipient.prisoner_code' => 'Không tìm thấy phạm nhân có mã giam này.']);
+        }
+        $candidates = $candidates->filter(fn (Prisoner $prisoner) => $normalizeName($name) === $normalizeName($prisoner->username));
+        if ($candidates->isEmpty()) {
+            throw ValidationException::withMessages(['recipient.name' => 'Tên phạm nhân không khớp mã giam đã nhập.']);
+        }
+        $phone = $normalizePhone($customer->phone);
+        $candidates = $candidates->filter(fn (Prisoner $prisoner) => $phone && collect($prisoner->phones ?? [])
+            ->contains(fn ($entry) => $normalizePhone($entry['phone'] ?? '') === $phone));
+        abort_unless($candidates->isNotEmpty(), 403, 'Bạn không được phép gửi tiền hoặc đặt hàng cho phạm nhân này.');
+        if ($candidates->count() > 1) {
+            throw ValidationException::withMessages(['recipient.prisoner_code' => 'Có nhiều phạm nhân trùng thông tin. Vui lòng liên hệ quản trị viên.']);
+        }
+
+        return $candidates->first();
+    }
+
+    /**
+     * Admin duyệt giao dịch chuyển khoản đến sau khi mã QR đã hết hạn (reason = PAYMENT_EXPIRED).
+     * Chỉ ghi nhận khi đúng tài khoản nhận, đúng số tiền và đơn/lưu ký vẫn đang chờ thanh toán.
+     */
+    public function approveExpiredTransaction(int $transactionId, int $reviewerId, string $note): Payment
+    {
+        return DB::transaction(function () use ($transactionId, $reviewerId, $note) {
+            $transaction = BankTransaction::whereKey($transactionId)->lockForUpdate()->firstOrFail();
+            abort_unless($transaction->status === 'REVIEW' && $transaction->reason === 'PAYMENT_EXPIRED'
+                && $transaction->payment_id !== null, 409, 'Giao dịch không phải giao dịch quá hạn đang chờ duyệt.');
+
+            $payment = Payment::whereKey($transaction->payment_id)->lockForUpdate()->firstOrFail();
+            $siblingIds = Payment::where($payment->order_id ? 'order_id' : 'deposit_request_id', $payment->order_id ?? $payment->deposit_request_id)
+                ->lockForUpdate()->pluck('id');
+            abort_unless(in_array($payment->status, ['PENDING', 'REVIEW', 'EXPIRED'], true)
+                && ! BankTransaction::whereIn('payment_id', $siblingIds)->where('status', 'MATCHED')->exists(),
+                409, 'Thanh toán này đã được ghi nhận bởi giao dịch khác.');
+
+            $payload = $transaction->payload;
+            abort_unless(($payload['transferType'] ?? null) === 'in'
+                && empty($payload['subAccount'])
+                && ($payload['accountNumber'] ?? null) === $payment->account_number
+                && (int) ($payload['transferAmount'] ?? 0) === (int) $payment->amount
+                && (int) $transaction->amount === (int) $payment->amount,
+                409, 'Tài khoản nhận hoặc số tiền không khớp với thanh toán.');
+
+            if ($payment->order_id) {
+                $order = Order::whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
+                abort_unless($order->status === 'AWAITING_PAYMENT', 409, 'Đơn hàng không còn chờ thanh toán.');
+                $order->update(['status' => 'PAYMENT_RECEIVED']);
+            } else {
+                $deposit = DepositRequest::whereKey($payment->deposit_request_id)->lockForUpdate()->firstOrFail();
+                abort_unless($deposit->status === 'AWAITING_PAYMENT'
+                    && ! PrisonerLedgerEntry::where('deposit_request_id', $deposit->id)->exists(),
+                    409, 'Yêu cầu lưu ký không còn chờ thanh toán.');
+                PrisonerLedgerEntry::create([
+                    'prisoner_id' => $deposit->prisoner_id, 'deposit_request_id' => $deposit->id,
+                    'bank_transaction_id' => $transaction->id, 'amount' => $payment->amount,
+                ]);
+                $deposit->update(['status' => 'CREDITED']);
+            }
+
+            $payment->update(['status' => 'PAID', 'paid_at' => now()]);
+            // Mã QR mới (nếu khách đã tạo lại) không được nhận tiền lần nữa.
+            Payment::whereIn('id', $siblingIds)->whereKeyNot($payment->id)->where('status', 'PENDING')->update(['status' => 'EXPIRED']);
+            $transaction->update([
+                'status' => 'MATCHED', 'reason' => 'MANUALLY_APPROVED_EXPIRED',
+                'reconciled_by' => $reviewerId, 'reconciled_at' => now(), 'reconciliation_note' => $note,
+            ]);
+
+            return $payment;
+        }, 3);
+    }
+
+    /**
+     * Khách hủy đơn hàng / yêu cầu lưu ký khi chưa thanh toán.
+     */
+    public function cancel(Customer $customer, string $kind, int $id): Order|DepositRequest
+    {
+        return DB::transaction(function () use ($customer, $kind, $id) {
+            $model = $kind === 'order' ? Order::class : DepositRequest::class;
+            $column = $kind === 'order' ? 'order_id' : 'deposit_request_id';
+            $model::where('customer_id', $customer->id)->findOrFail($id);
+            // Khóa payment trước rồi mới khóa đơn, cùng thứ tự với webhook để tránh deadlock.
+            $payments = Payment::where($column, $id)->lockForUpdate()->get();
+            $record = $model::whereKey($id)->lockForUpdate()->firstOrFail();
+            if ($record->status === 'CANCELLED') {
+                return $record;
+            }
+            abort_unless($record->status === 'AWAITING_PAYMENT', 409, 'Chỉ hủy được khi chưa thanh toán.');
+            abort_if($payments->contains(fn (Payment $payment) => $payment->status !== 'PENDING' && $payment->status !== 'EXPIRED')
+                || BankTransaction::whereIn('payment_id', $payments->pluck('id'))->exists(),
+                409, 'Đã có giao dịch chuyển khoản cho yêu cầu này, vui lòng liên hệ quản trị viên.');
+
+            Payment::whereIn('id', $payments->pluck('id'))->update(['status' => 'CANCELLED']);
+            $record->update(['status' => 'CANCELLED']);
+
+            return $record;
+        }, 3);
+    }
+
+    /**
+     * Tạo mã QR mới khi mã cũ đã hết hạn. Mã cũ chuyển sang EXPIRED;
+     * tiền chuyển trễ vào mã cũ sẽ vào REVIEW (PAYMENT_EXPIRED) để admin duyệt.
+     */
+    public function renewPayment(Customer $customer, string $kind, int $id): Payment
+    {
+        return DB::transaction(function () use ($customer, $kind, $id) {
+            $model = $kind === 'order' ? Order::class : DepositRequest::class;
+            $column = $kind === 'order' ? 'order_id' : 'deposit_request_id';
+            $model::where('customer_id', $customer->id)->findOrFail($id);
+            Customer::whereKey($customer->id)->lockForUpdate()->firstOrFail();
+            $payments = Payment::where($column, $id)->latest('id')->lockForUpdate()->get();
+            $record = $model::whereKey($id)->lockForUpdate()->firstOrFail();
+            abort_unless($record->status === 'AWAITING_PAYMENT', 409, 'Yêu cầu này không còn chờ thanh toán.');
+            $current = $payments->first();
+            abort_unless($current, 404);
+            if ($current->status === 'PENDING' && ! $current->expires_at->isPast()) {
+                return $current; // QR hiện tại vẫn còn hạn (ví dụ bấm 2 lần).
+            }
+            abort_if($payments->contains(fn (Payment $payment) => in_array($payment->status, ['REVIEW', 'PAID'], true))
+                || BankTransaction::whereIn('payment_id', $payments->pluck('id'))->exists(),
+                409, 'Đã có giao dịch chuyển khoản cho yêu cầu này, vui lòng chờ quản trị viên đối soát.');
+            foreach (['bank', 'account_number', 'account_name', 'webhook_key'] as $field) {
+                abort_unless(config("commerce.$field"), 503, 'Chưa cấu hình thanh toán ngân hàng.');
+            }
+
+            Payment::whereIn('id', $payments->pluck('id'))->where('status', 'PENDING')->update(['status' => 'EXPIRED']);
+            $key = 'renew-'.Str::uuid();
+
+            return Payment::create([
+                'customer_id' => $customer->id,
+                'order_id' => $kind === 'order' ? $record->id : null,
+                'deposit_request_id' => $kind === 'deposit' ? $record->id : null,
+                'code' => ($kind === 'order' ? 'DH' : 'LK').strtoupper(Str::random(20)),
+                'amount' => $current->amount, 'bank' => config('commerce.bank'),
+                'account_number' => config('commerce.account_number'), 'account_name' => config('commerce.account_name'),
+                'expires_at' => now()->addMinutes(max(1, config('commerce.payment_minutes'))),
+                'idempotency_key' => $key, 'request_hash' => hash('sha256', $key),
+            ]);
+        }, 3);
+    }
+
+    private function lockRecord(Payment $payment): Order|DepositRequest
+    {
+        return $payment->order_id
+            ? Order::whereKey($payment->order_id)->lockForUpdate()->firstOrFail()
+            : DepositRequest::whereKey($payment->deposit_request_id)->lockForUpdate()->firstOrFail();
+    }
+
     public function paymentData(Payment $payment): array
     {
         $data = $payment->toArray();
@@ -208,7 +360,7 @@ class CommerceService
             'bank' => $payment->bank, 'acc' => $payment->account_number,
             'amount' => $payment->amount, 'des' => $transferContent,
         ]);
-        $data['is_expired'] = $payment->status === 'PENDING' && $payment->expires_at->isPast();
+        $data['is_expired'] = $payment->status === 'EXPIRED' || ($payment->status === 'PENDING' && $payment->expires_at->isPast());
 
         return $data;
     }
