@@ -577,7 +577,9 @@ class CommerceTest extends TestCase
                 ->assertOk()->assertJsonPath('valid', true)->assertJsonPath('data.prisoner_code', 'PN001');
             $this->postJson($url, ['recipient' => ['name' => 'Trần Văn B', 'prisoner_code' => 'WRONG']])
                 ->assertUnprocessable()->assertJsonValidationErrors('recipient.prisoner_code');
-            $this->postJson($url, ['recipient' => ['name' => 'Lê Văn B', 'prisoner_code' => 'PN001']])
+            // Chỉ so tên (từ cuối): khác họ / tên lót vẫn hợp lệ.
+            $this->postJson($url, ['recipient' => ['name' => 'Lê Văn B', 'prisoner_code' => 'PN001']])->assertOk();
+            $this->postJson($url, ['recipient' => ['name' => 'Trần Văn C', 'prisoner_code' => 'PN001']])
                 ->assertUnprocessable()->assertJsonValidationErrors('recipient.name');
             $this->postJson($url, [])->assertUnprocessable()->assertJsonValidationErrors(['recipient.name', 'recipient.prisoner_code']);
         }

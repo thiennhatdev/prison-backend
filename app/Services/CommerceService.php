@@ -194,18 +194,23 @@ class CommerceService
         $normalizePhone = fn ($phone) => preg_replace('/^84/', '0', preg_replace('/\D/', '', (string) $phone));
         $normalizeName = function (?string $value): string {
             $value = (string) $value;
+            // Dữ liệu import từ Excel/Mac hay có dấu tổ hợp (NFD), khoảng trắng đặc biệt, ký tự vô hình.
             if (class_exists(\Normalizer::class)) {
                 $value = \Normalizer::normalize($value, \Normalizer::FORM_C) ?: $value;
             }
+            $value = preg_replace('/[\x{200B}-\x{200D}\x{2060}\x{FEFF}\x{00AD}]/u', '', $value) ?? $value;
+            $value = preg_replace('/[\s\x{00A0}\x{2000}-\x{200A}\x{202F}\x{205F}\x{3000}]+/u', ' ', $value) ?? $value;
 
-            return mb_strtolower(Str::squish($value));
+            return mb_strtolower(trim($value), 'UTF-8');
         };
+        // So tên (từ cuối) của họ tên FE gửi với tên (từ cuối) của phạm nhân trong DB.
+        $lastWord = fn (?string $value): string => \Illuminate\Support\Str::afterLast($normalizeName($value), ' ');
 
         $candidates = Prisoner::published()->where('prisoner_code', trim($code))->get();
         if ($candidates->isEmpty()) {
             throw ValidationException::withMessages(['recipient.prisoner_code' => 'Không tìm thấy phạm nhân có mã giam này.']);
         }
-        $candidates = $candidates->filter(fn (Prisoner $prisoner) => $normalizeName($name) === $normalizeName($prisoner->username));
+        $candidates = $candidates->filter(fn (Prisoner $prisoner) => $lastWord($name) !== '' && $lastWord($name) === $lastWord($prisoner->username));
         if ($candidates->isEmpty()) {
             throw ValidationException::withMessages(['recipient.name' => 'Tên phạm nhân không khớp mã giam đã nhập.']);
         }
