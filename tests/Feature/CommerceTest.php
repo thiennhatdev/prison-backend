@@ -55,6 +55,7 @@ class CommerceTest extends TestCase
         (require database_path('migrations/2026_11_19_000100_create_product_categories.php'))->up();
         (require database_path('migrations/2026_11_20_000000_add_bank_transaction_reconciliation.php'))->up();
         (require database_path('migrations/2026_11_23_000000_allow_multiple_payments_per_record.php'))->up();
+        (require database_path('migrations/2026_11_27_000000_add_sepay_va_to_payments.php'))->up();
         config(['commerce.bank' => 'MB', 'commerce.account_number' => '12345', 'commerce.account_name' => 'TEST', 'commerce.webhook_key' => 'secret']);
         $this->withoutMiddleware(LogAccess::class);
     }
@@ -420,6 +421,88 @@ class CommerceTest extends TestCase
         $service->receive($this->payload($deposit));
         $this->postJson('/api/deposit-requests/'.$deposit->deposit_request_id.'/renew-payment')->assertStatus(409);
         $this->assertDatabaseCount('payments', 1);
+    }
+
+    private function fakeSepayVa(): void
+    {
+        config(['commerce.va' => [
+            'enabled' => true, 'api_url' => 'https://userapi.sepay.vn/v2', 'api_token' => 'token',
+            'bank_account_xid' => 'ba-1', 'prefix' => 'SEP200001WEB', 'duration' => null,
+        ]]);
+        $counter = 0;
+        \Illuminate\Support\Facades\Http::fake(function ($request) use (&$counter) {
+            if ($request->method() === 'DELETE') {
+                return \Illuminate\Support\Facades\Http::response(null, 204);
+            }
+            $counter++;
+
+            return \Illuminate\Support\Facades\Http::response(['status' => 'success', 'data' => [
+                'id' => 'order-'.$counter, 'order_code' => $request['order_code'], 'va_number' => 'SEP200001WEB0'.$counter,
+                'va_holder_name' => 'NGUYEN VAN A', 'amount' => $request['amount'], 'status' => 'Pending',
+                'account_number' => '12345', 'expired_at' => null,
+            ]], 201);
+        });
+    }
+
+    public function test_virtual_account_is_created_per_payment_and_only_accepts_its_own_va(): void
+    {
+        $this->fakeSepayVa();
+        $this->prisoner();
+        $customer = $this->customer();
+        $service = app(CommerceService::class);
+        $payment = $service->create($customer, 'deposit', $this->people() + ['amount' => 50000], 'va-deposit');
+
+        $this->assertSame('SEP200001WEB01', $payment->account_number);
+        $this->assertSame('order-1', $payment->sepay_order_id);
+        \Illuminate\Support\Facades\Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/bank-accounts/ba-1/orders')
+            && $request['order_code'] === $payment->code && $request['amount'] === 50000 && $request['va_prefix'] === 'SEP200001WEB');
+        $data = $service->paymentData($payment);
+        $this->assertTrue($data['is_virtual_account']);
+        $this->assertStringContainsString('acc=SEP200001WEB01', $data['qr_url']);
+        $this->assertArrayNotHasKey('sepay_order_id', $data);
+
+        // Chuyển vào tài khoản chính kèm đúng nội dung nhưng không qua VA: không ghi nhận.
+        $service->receive(['id' => 1, 'accountNumber' => '12345', 'subAccount' => '', 'transferType' => 'in', 'transferAmount' => 50000, 'code' => null, 'content' => $payment->code]);
+        $this->assertDatabaseHas('bank_transactions', ['sepay_id' => '1', 'status' => 'REVIEW', 'reason' => 'WRONG_VA']);
+        $this->assertDatabaseHas('payments', ['id' => $payment->id, 'status' => 'PENDING']);
+
+        // Chuyển vào đúng VA, nội dung bất kỳ: ghi có.
+        $service->receive(['id' => 2, 'accountNumber' => '12345', 'subAccount' => 'SEP200001WEB01', 'transferType' => 'in', 'transferAmount' => 50000, 'code' => null, 'content' => 'chuyen tien']);
+        $this->assertDatabaseHas('bank_transactions', ['sepay_id' => '2', 'status' => 'MATCHED', 'payment_id' => $payment->id]);
+        $this->assertDatabaseHas('deposit_requests', ['id' => $payment->deposit_request_id, 'status' => 'CREDITED']);
+        $this->assertDatabaseCount('prisoner_ledger_entries', 1);
+    }
+
+    public function test_virtual_account_is_cancelled_on_renew_and_cancel(): void
+    {
+        $this->fakeSepayVa();
+        $this->prisoner();
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $service = app(CommerceService::class);
+        $old = $service->create($customer, 'deposit', $this->people() + ['amount' => 50000], 'va-renew');
+        $old->update(['expires_at' => now()->subMinute()]);
+
+        $response = $this->postJson('/api/deposit-requests/'.$old->deposit_request_id.'/renew-payment')->assertOk()
+            ->assertJsonPath('payment.account_number', 'SEP200001WEB02');
+        \Illuminate\Support\Facades\Http::assertSent(fn ($request) => $request->method() === 'DELETE' && str_ends_with($request->url(), '/orders/order-1'));
+        $this->assertDatabaseHas('payments', ['id' => $old->id, 'status' => 'EXPIRED']);
+
+        $this->postJson('/api/deposit-requests/'.$old->deposit_request_id.'/cancel')->assertOk()->assertJsonPath('data.status', 'CANCELLED');
+        \Illuminate\Support\Facades\Http::assertSent(fn ($request) => $request->method() === 'DELETE' && str_ends_with($request->url(), '/orders/order-2'));
+        $this->assertDatabaseHas('payments', ['id' => $response->json('payment.id'), 'status' => 'CANCELLED']);
+    }
+
+    public function test_sepay_va_failure_creates_nothing(): void
+    {
+        config(['commerce.va' => ['enabled' => true, 'api_url' => 'https://userapi.sepay.vn/v2', 'api_token' => 'token', 'bank_account_xid' => 'ba-1', 'prefix' => 'BAD', 'duration' => null]]);
+        \Illuminate\Support\Facades\Http::fake(['*' => \Illuminate\Support\Facades\Http::response(['status' => 'error', 'message' => 'va_prefix invalid'], 400)]);
+        $this->prisoner();
+        Sanctum::actingAs($this->customer());
+        $this->withHeader('Idempotency-Key', 'va-fail')->postJson('/api/deposit-requests', $this->people() + ['amount' => 50000])->assertStatus(503);
+        $this->assertDatabaseCount('deposit_requests', 0);
+        $this->assertDatabaseCount('payments', 0);
     }
 
     public function test_vietinbank_qr_contains_sevqr_and_the_order_code(): void

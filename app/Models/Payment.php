@@ -10,7 +10,7 @@ class Payment extends Model
 
     protected $casts = ['expires_at' => 'datetime', 'paid_at' => 'datetime', 'amount' => 'integer'];
 
-    protected $hidden = ['idempotency_key', 'request_hash'];
+    protected $hidden = ['idempotency_key', 'request_hash', 'sepay_order_id', 'bank_account_number'];
 
     public function order()
     {

@@ -16,6 +16,10 @@ use Illuminate\Validation\ValidationException;
 
 class CommerceService
 {
+    public function __construct(private SepayVaClient $va)
+    {
+    }
+
     public function create(Customer $customer, string $kind, array $data, string $key): Payment
     {
         $hash = hash('sha256', json_encode([$kind, $data]));
@@ -80,11 +84,9 @@ class CommerceService
                 'order_id' => $kind === 'order' ? $record->id : null,
                 'deposit_request_id' => $kind === 'deposit' ? $record->id : null,
                 'code' => $paymentCode,
-                'amount' => $amount, 'bank' => config('commerce.bank'),
-                'account_number' => config('commerce.account_number'), 'account_name' => config('commerce.account_name'),
-                'expires_at' => now()->addMinutes(max(1, config('commerce.payment_minutes'))),
+                'amount' => $amount,
                 'idempotency_key' => $key, 'request_hash' => $hash,
-            ]);
+            ] + $this->paymentAccount($paymentCode, $amount));
         }, 3);
     }
 
@@ -108,8 +110,13 @@ class CommerceService
             }
             $codes = array_unique($codes);
             // Older clients may have used the order's idempotency key as the transfer memo.
-            $payments = Payment::where(function ($query) use ($codes) {
+            $subAccount = trim((string) ($payload['subAccount'] ?? ''));
+            $payments = Payment::where(function ($query) use ($codes, $subAccount) {
                 $query->whereIn('code', $codes)->orWhereIn('idempotency_key', $codes);
+                if ($subAccount !== '') {
+                    // VA theo đơn hàng: SePay trả số VA ở subAccount.
+                    $query->orWhere('va_number', $subAccount);
+                }
             })->lockForUpdate()->get();
             $payment = $payments->count() === 1 ? $payments->first() : null;
             $reason = match (true) {
@@ -121,8 +128,8 @@ class CommerceService
             if ($payment) {
                 $transaction->payment_id = $payment->id;
                 $reason ??= match (true) {
-                    $payload['accountNumber'] !== $payment->account_number => 'WRONG_ACCOUNT',
-                    ! empty($payload['subAccount']) => 'UNSUPPORTED_SUB_ACCOUNT',
+                    $payload['accountNumber'] !== ($payment->bank_account_number ?? $payment->account_number) => 'WRONG_ACCOUNT',
+                    ! $this->accountMatches($payload, $payment) => $payment->va_number ? 'WRONG_VA' : 'UNSUPPORTED_SUB_ACCOUNT',
                     $payment->status === 'EXPIRED' => 'PAYMENT_EXPIRED',
                     $payment->status === 'CANCELLED' => 'PAYMENT_CANCELLED',
                     $payment->status !== 'PENDING' => 'PAYMENT_ALREADY_PROCESSED',
@@ -134,7 +141,7 @@ class CommerceService
             }
             if ($reason) {
                 $transaction->fill(['status' => 'REVIEW', 'reason' => $reason])->save();
-                if ($payment && $payment->status === 'PENDING' && ! in_array($reason, ['NOT_INCOMING', 'WRONG_ACCOUNT', 'UNSUPPORTED_SUB_ACCOUNT'])) {
+                if ($payment && $payment->status === 'PENDING' && ! in_array($reason, ['NOT_INCOMING', 'WRONG_ACCOUNT', 'UNSUPPORTED_SUB_ACCOUNT', 'WRONG_VA'])) {
                     $payment->update(['status' => 'REVIEW']);
                 }
 
@@ -171,8 +178,7 @@ class CommerceService
 
             $payload = $transaction->payload;
             abort_unless(($payload['transferType'] ?? null) === 'in'
-                && empty($payload['subAccount'])
-                && ($payload['accountNumber'] ?? null) === $payment->account_number
+                && $this->accountMatches($payload, $payment)
                 && (int) ($payload['transferAmount'] ?? 0) === $payment->amount,
                 409, 'Tài khoản nhận hoặc số tiền không khớp đơn hàng.');
 
@@ -245,8 +251,7 @@ class CommerceService
 
             $payload = $transaction->payload;
             abort_unless(($payload['transferType'] ?? null) === 'in'
-                && empty($payload['subAccount'])
-                && ($payload['accountNumber'] ?? null) === $payment->account_number
+                && $this->accountMatches($payload, $payment)
                 && (int) ($payload['transferAmount'] ?? 0) === (int) $payment->amount
                 && (int) $transaction->amount === (int) $payment->amount,
                 409, 'Tài khoản nhận hoặc số tiền không khớp với thanh toán.');
@@ -269,6 +274,9 @@ class CommerceService
 
             $payment->update(['status' => 'PAID', 'paid_at' => now()]);
             // Mã QR mới (nếu khách đã tạo lại) không được nhận tiền lần nữa.
+            foreach (Payment::whereIn('id', $siblingIds)->whereKeyNot($payment->id)->where('status', 'PENDING')->get() as $sibling) {
+                $this->closeVa($sibling);
+            }
             Payment::whereIn('id', $siblingIds)->whereKeyNot($payment->id)->where('status', 'PENDING')->update(['status' => 'EXPIRED']);
             $transaction->update([
                 'status' => 'MATCHED', 'reason' => 'MANUALLY_APPROVED_EXPIRED',
@@ -299,6 +307,9 @@ class CommerceService
                 || BankTransaction::whereIn('payment_id', $payments->pluck('id'))->exists(),
                 409, 'Đã có giao dịch chuyển khoản cho yêu cầu này, vui lòng liên hệ quản trị viên.');
 
+            foreach ($payments->where('status', 'PENDING') as $payment) {
+                abort_unless($this->closeVa($payment), 409, 'Thanh toán vừa có thay đổi, vui lòng tải lại.');
+            }
             Payment::whereIn('id', $payments->pluck('id'))->update(['status' => 'CANCELLED']);
             $record->update(['status' => 'CANCELLED']);
 
@@ -328,24 +339,76 @@ class CommerceService
             abort_if($payments->contains(fn (Payment $payment) => in_array($payment->status, ['REVIEW', 'PAID'], true))
                 || BankTransaction::whereIn('payment_id', $payments->pluck('id'))->exists(),
                 409, 'Đã có giao dịch chuyển khoản cho yêu cầu này, vui lòng chờ quản trị viên đối soát.');
-            foreach (['bank', 'account_number', 'account_name', 'webhook_key'] as $field) {
-                abort_unless(config("commerce.$field"), 503, 'Chưa cấu hình thanh toán ngân hàng.');
+            // Đóng VA cũ bên SePay trước, để mã cũ không nhận tiền được nữa.
+            foreach ($payments->where('status', 'PENDING') as $old) {
+                abort_unless($this->closeVa($old), 409, 'Thanh toán cũ vừa có thay đổi, vui lòng tải lại.');
             }
-
             Payment::whereIn('id', $payments->pluck('id'))->where('status', 'PENDING')->update(['status' => 'EXPIRED']);
             $key = 'renew-'.Str::uuid();
+
+            $code = ($kind === 'order' ? 'DH' : 'LK').strtoupper(Str::random(20));
 
             return Payment::create([
                 'customer_id' => $customer->id,
                 'order_id' => $kind === 'order' ? $record->id : null,
                 'deposit_request_id' => $kind === 'deposit' ? $record->id : null,
-                'code' => ($kind === 'order' ? 'DH' : 'LK').strtoupper(Str::random(20)),
-                'amount' => $current->amount, 'bank' => config('commerce.bank'),
-                'account_number' => config('commerce.account_number'), 'account_name' => config('commerce.account_name'),
-                'expires_at' => now()->addMinutes(max(1, config('commerce.payment_minutes'))),
+                'code' => $code,
+                'amount' => $current->amount,
                 'idempotency_key' => $key, 'request_hash' => hash('sha256', $key),
-            ]);
+            ] + $this->paymentAccount($code, (int) $current->amount));
         }, 3);
+    }
+
+    /**
+     * Thông tin tài khoản nhận tiền cho một thanh toán mới.
+     * Bật VA (SEPAY_VA_ENABLED): mỗi thanh toán một tài khoản ảo riêng, đúng số tiền, dùng một lần.
+     */
+    private function paymentAccount(string $code, int $amount): array
+    {
+        foreach (['bank', 'account_number', 'account_name', 'webhook_key'] as $field) {
+            abort_unless(config("commerce.$field"), 503, 'Chưa cấu hình thanh toán ngân hàng.');
+        }
+        $expiresAt = now()->addMinutes(max(1, (int) config('commerce.payment_minutes')));
+        $account = [
+            'bank' => config('commerce.bank'),
+            'account_number' => config('commerce.account_number'),
+            'account_name' => config('commerce.account_name'),
+            'expires_at' => $expiresAt,
+        ];
+        if (! $this->va->enabled()) {
+            return $account;
+        }
+        $va = $this->va->createOrder($code, $amount);
+        if (! empty($va['expired_at'])) {
+            $vaExpiry = \Illuminate\Support\Carbon::parse($va['expired_at'], 'Asia/Ho_Chi_Minh');
+            $expiresAt = $vaExpiry->lessThan($expiresAt) ? $vaExpiry : $expiresAt;
+        }
+
+        return [
+            'account_number' => $va['va_number'],
+            'account_name' => $va['va_holder_name'] ?? $va['account_holder_name'] ?? config('commerce.account_name'),
+            'bank_account_number' => $va['account_number'] ?? config('commerce.account_number'),
+            'va_number' => $va['va_number'],
+            'sepay_order_id' => $va['id'],
+            'expires_at' => $expiresAt,
+        ] + $account;
+    }
+
+    /** Giao dịch phải vào đúng tài khoản chính, và đúng VA nếu thanh toán dùng VA. */
+    private function accountMatches(array $payload, Payment $payment): bool
+    {
+        if (($payload['accountNumber'] ?? null) !== ($payment->bank_account_number ?? $payment->account_number)) {
+            return false;
+        }
+        $subAccount = trim((string) ($payload['subAccount'] ?? ''));
+
+        return $payment->va_number ? strcasecmp($subAccount, $payment->va_number) === 0 : $subAccount === '';
+    }
+
+    /** Hủy VA bên SePay. false = SePay báo đơn không còn Pending (có thể vừa được thanh toán). */
+    private function closeVa(Payment $payment): bool
+    {
+        return ! $payment->sepay_order_id || $this->va->cancelOrder($payment->sepay_order_id);
     }
 
     private function lockRecord(Payment $payment): Order|DepositRequest
@@ -365,6 +428,7 @@ class CommerceService
             'bank' => $payment->bank, 'acc' => $payment->account_number,
             'amount' => $payment->amount, 'des' => $transferContent,
         ]);
+        $data['is_virtual_account'] = (bool) $payment->va_number;
         $data['is_expired'] = $payment->status === 'EXPIRED' || ($payment->status === 'PENDING' && $payment->expires_at->isPast());
 
         return $data;
