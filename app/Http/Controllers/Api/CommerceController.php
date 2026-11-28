@@ -137,6 +137,7 @@ class CommerceController extends Controller
         $filters = $request->validate(['status' => ['sometimes', Rule::in(self::ORDER_STATUSES)]]);
 
         return response()->json(Order::where('customer_id', $request->user()->id)
+            ->whereNull('trashed_at') // admin đã chuyển vào thùng rác thì ẩn khỏi lịch sử
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->with(self::ORDER_RELATIONS)->latest()->paginate(20)->withQueryString()
             ->through(fn (Order $order) => $this->orderData($order, $service)));
@@ -162,6 +163,7 @@ class CommerceController extends Controller
         $filters = $request->validate(['status' => ['sometimes', Rule::in(self::DEPOSIT_STATUSES)]]);
 
         return response()->json(DepositRequest::where('customer_id', $request->user()->id)
+            ->whereNull('trashed_at') // admin đã chuyển vào thùng rác thì ẩn khỏi lịch sử
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->with('payment')->latest()->paginate(20)->withQueryString());
     }

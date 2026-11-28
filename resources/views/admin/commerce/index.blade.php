@@ -114,8 +114,8 @@ Phạm nhân #{{ $record->prisoner_id }}
 <form class="commerce-action" method="POST" action="{{ route('admin.commerce.restore', [$section, $record->id]) }}">@csrf
 <button>Khôi phục</button></form>
 @else
-@if(in_array($section, ['orders','deposits']) && in_array($record->status, $trashable[$section]))
-<form class="commerce-action" method="POST" action="{{ route('admin.commerce.trash', [$section, $record->id]) }}" onsubmit="return confirm('Chuyển #{{ $record->id }} vào thùng rác?')">@csrf
+@if(in_array($section, ['orders','deposits']))
+<form class="commerce-action" method="POST" action="{{ route('admin.commerce.trash', [$section, $record->id]) }}" onsubmit="return confirm('{{ in_array($record->status, $trashable[$section]) ? 'Chuyển #'.$record->id.' vào thùng rác? Thân nhân sẽ không thấy trong lịch sử nữa.' : '#'.$record->id.' chưa hoàn tất (vẫn có thể nhận tiền / cần xử lý). Thân nhân sẽ không thấy trong lịch sử nữa. Vẫn chuyển vào thùng rác?' }}')">@csrf
 <button class="commerce-button--muted">Chuyển vào thùng rác</button></form>
 @endif
 @if($section === 'orders' && in_array($record->status, ['PAYMENT_RECEIVED','PAID','PREPARING']))
