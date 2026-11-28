@@ -60,3 +60,4 @@
 .commerce-lookup-stats{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
 .commerce-lookup-stats div{background:#f8fafc;border-radius:8px;padding:10px 14px;min-width:160px}
 .commerce-lookup-stats strong{display:block;font-size:18px}
+.commerce-action .commerce-button--muted{background:#fff;color:#b91c1c;border:1px solid #fecaca}

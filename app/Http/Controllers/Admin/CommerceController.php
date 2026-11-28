@@ -22,9 +22,13 @@ class CommerceController extends Controller
     public function index(Request $request)
     {
         $section = $request->query('section', 'orders');
-        abort_unless(in_array($section, ['orders', 'deposits', 'transactions', 'ledger', 'categories', 'products', 'lookup']), 404);
+        abort_unless(in_array($section, ['orders', 'deposits', 'transactions', 'ledger', 'categories', 'products', 'lookup', 'trash']), 404);
         if ($section === 'lookup') {
             return $this->lookup($request);
+        }
+        $trash = $section === 'trash';
+        if ($trash) {
+            $section = $request->query('type') === 'deposits' ? 'deposits' : 'orders';
         }
         $query = match ($section) {
             'orders' => Order::with('items', 'payment'),
@@ -34,12 +38,16 @@ class CommerceController extends Controller
             'categories' => ProductCategory::withCount('products'),
             'products' => Product::with('productCategory'),
         };
+        if (in_array($section, ['orders', 'deposits'])) {
+            $trash ? $query->whereNotNull('trashed_at') : $query->whereNull('trashed_at');
+        }
         if ($request->filled('status') && in_array($section, ['orders', 'deposits', 'transactions'])) {
             $query->where('status', $request->string('status')->toString());
         }
 
         return view('admin.commerce.index', [
             'section' => $section,
+            'trash' => $trash,
             'records' => $query->latest()->paginate(30)->withQueryString(),
             'categories' => ProductCategory::orderBy('position')->orderBy('name')->get(),
         ]);
@@ -155,6 +163,37 @@ class CommerceController extends Controller
         });
 
         return back()->with('success', 'Đã cập nhật trạng thái lưu ký.');
+    }
+
+    /** Trạng thái đã xong, được phép chuyển vào thùng rác. */
+    private const TRASHABLE = [
+        'orders' => ['DELIVERED', 'CANCELLED'],
+        'deposits' => ['COMPLETED', 'CANCELLED'],
+    ];
+
+    public function trash(string $type, int $id)
+    {
+        $record = $this->trashRecord($type, $id);
+        if (! in_array($record->status, self::TRASHABLE[$type], true)) {
+            throw ValidationException::withMessages(['status' => 'Chỉ chuyển vào thùng rác khi đã hoàn tất hoặc đã hủy.']);
+        }
+        $record->update(['trashed_at' => now()]);
+
+        return back()->with('success', 'Đã chuyển #'.$record->id.' vào thùng rác.');
+    }
+
+    public function restore(string $type, int $id)
+    {
+        $this->trashRecord($type, $id)->update(['trashed_at' => null]);
+
+        return back()->with('success', 'Đã khôi phục #'.$id.'.');
+    }
+
+    private function trashRecord(string $type, int $id): Order|DepositRequest
+    {
+        abort_unless(isset(self::TRASHABLE[$type]), 404);
+
+        return ($type === 'orders' ? Order::query() : DepositRequest::query())->findOrFail($id);
     }
 
     public function reconcileTransaction(Request $request, int $id, CommerceService $service)

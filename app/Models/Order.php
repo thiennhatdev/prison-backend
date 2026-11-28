@@ -8,7 +8,10 @@ class Order extends Model
 {
     protected $guarded = ['id'];
 
-    protected $casts = ['sender_details' => 'array', 'recipient_details' => 'array'];
+    protected $casts = ['sender_details' => 'array', 'recipient_details' => 'array', 'trashed_at' => 'datetime'];
+
+    /** Ẩn khỏi trang admin (thùng rác), không ảnh hưởng app của thân nhân. */
+    protected $hidden = ['trashed_at'];
 
     public function customer()
     {

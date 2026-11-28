@@ -1,10 +1,10 @@
 @extends('twill::layouts.free')
 @push('extra_css')
-<link rel="stylesheet" href="{{ asset('css/commerce.css') }}?v=4">
+<link rel="stylesheet" href="{{ asset('css/commerce.css') }}?v=5">
 @endpush
 @section('customPageContent')
 @php
-    $sections = ['orders'=>'Đơn hàng','deposits'=>'Tiền lưu ký','transactions'=>'Giao dịch ngân hàng','ledger'=>'Sổ lưu ký','categories'=>'Danh mục mặt hàng','products'=>'Mặt hàng','lookup'=>'Tra cứu phạm nhân'];
+    $sections = ['orders'=>'Đơn hàng','deposits'=>'Tiền lưu ký','transactions'=>'Giao dịch ngân hàng','ledger'=>'Sổ lưu ký','categories'=>'Danh mục mặt hàng','products'=>'Mặt hàng','lookup'=>'Tra cứu phạm nhân','trash'=>'Thùng rác'];
     $orderStatuses = ['AWAITING_PAYMENT'=>'Chờ thanh toán','PAID'=>'Đã nhận tiền','PAYMENT_RECEIVED'=>'Đã nhận tiền','PREPARING'=>'Đang chuẩn bị hàng','DELIVERED'=>'Đã giao hàng','CANCELLED'=>'Đã hủy'];
     $depositStatuses = ['AWAITING_PAYMENT'=>'Chờ thanh toán','CREDITED'=>'Đã nhận tiền','PAYMENT_RECEIVED'=>'Đã nhận tiền','PREPARING'=>'Đang chuẩn bị tiền','COMPLETED'=>'Đã gửi tiền thành công','CANCELLED'=>'Đã hủy'];
     $receivedStatuses = ['PAID','CREDITED','PAYMENT_RECEIVED','PREPARING','DELIVERED','COMPLETED'];

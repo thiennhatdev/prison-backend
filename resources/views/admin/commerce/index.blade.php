@@ -1,10 +1,12 @@
 @extends('twill::layouts.free')
 @push('extra_css')
-<link rel="stylesheet" href="{{ asset('css/commerce.css') }}?v=4">
+<link rel="stylesheet" href="{{ asset('css/commerce.css') }}?v=5">
 @endpush
 @section('customPageContent')
 @php
-    $sections = ['orders'=>'Đơn hàng','deposits'=>'Tiền lưu ký','transactions'=>'Giao dịch ngân hàng','ledger'=>'Sổ lưu ký','categories'=>'Danh mục mặt hàng','products'=>'Mặt hàng','lookup'=>'Tra cứu phạm nhân'];
+    $sections = ['orders'=>'Đơn hàng','deposits'=>'Tiền lưu ký','transactions'=>'Giao dịch ngân hàng','ledger'=>'Sổ lưu ký','categories'=>'Danh mục mặt hàng','products'=>'Mặt hàng','lookup'=>'Tra cứu phạm nhân','trash'=>'Thùng rác'];
+    $trash = $trash ?? false;
+    $trashable = ['orders' => ['DELIVERED','CANCELLED'], 'deposits' => ['COMPLETED','CANCELLED']];
     $statuses = ['AWAITING_PAYMENT'=>'Chờ thanh toán','PENDING'=>'Chờ thanh toán','PAID'=>'Đã nhận tiền','PAYMENT_RECEIVED'=>'Đã nhận tiền','PREPARING'=>'Đang chuẩn bị','DELIVERED'=>'Đã giao hàng','CREDITED'=>'Đã nhận tiền','COMPLETED'=>'Đã gửi tiền thành công','MATCHED'=>'Đã đối soát','REVIEW'=>'Cần đối soát','CANCELLED'=>'Đã hủy','EXPIRED'=>'Hết hạn'];
     if ($section === 'deposits') {
         $statuses['PREPARING'] = 'Đang chuẩn bị tiền';
@@ -15,7 +17,7 @@
 <h1>Đơn hàng và lưu ký</h1><p class="commerce-subtitle">Theo dõi đơn hàng, tiền gửi và các giao dịch thanh toán.</p>
 <nav class="commerce-tabs" aria-label="Quản lý đơn hàng và lưu ký">
 @foreach($sections as $key=>$label)
-<a href="{{ route('admin.commerce.index', ['section'=>$key]) }}" @if($section === $key) aria-current="page" @endif>{{ $label }}</a>
+<a href="{{ route('admin.commerce.index', ['section'=>$key]) }}" @if(($trash ? 'trash' : $section) === $key) aria-current="page" @endif>{{ $label }}</a>
 @endforeach
 </nav>
 @if(session('success'))<p class="commerce-alert commerce-alert--success" role="status">{{ session('success') }}</p>@endif
@@ -40,9 +42,15 @@
 <input type="hidden" name="is_active" value="1"><button type="submit">Thêm</button>
 </form></div>
 @elseif(in_array($section, ['orders','deposits','transactions']))
-<div class="commerce-panel"><form class="commerce-form" method="GET"><input type="hidden" name="section" value="{{ $section }}"><label>Trạng thái<select name="status"><option value="">Tất cả trạng thái</option>@foreach(($section === "orders" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "DELIVERED", "CANCELLED"] : ($section === "deposits" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "COMPLETED", "CANCELLED"] : ["MATCHED", "REVIEW"])) as $status)<option value="{{ $status }}" @selected(request("status") === $status)>{{ $statuses[$status] }}</option>@endforeach</select></label><button type="submit">Lọc kết quả</button><a class="commerce-reset" href="{{ route('admin.commerce.index',['section'=>$section]) }}">Xóa lọc</a></form></div>
+@if($trash)
+<nav class="commerce-tabs" aria-label="Loại trong thùng rác">
+<a href="{{ route('admin.commerce.index', ['section'=>'trash','type'=>'orders']) }}" @if($section === 'orders') aria-current="page" @endif>Đơn hàng</a>
+<a href="{{ route('admin.commerce.index', ['section'=>'trash','type'=>'deposits']) }}" @if($section === 'deposits') aria-current="page" @endif>Tiền lưu ký</a>
+</nav>
 @endif
-<div class="commerce-summary"><h2>{{ $sections[$section] }}</h2><span class="commerce-count">{{ number_format($records->total(), 0, ",", ".") }} bản ghi</span></div>
+<div class="commerce-panel"><form class="commerce-form" method="GET">@if($trash)<input type="hidden" name="section" value="trash"><input type="hidden" name="type" value="{{ $section }}">@else<input type="hidden" name="section" value="{{ $section }}">@endif<label>Trạng thái<select name="status"><option value="">Tất cả trạng thái</option>@foreach(($section === "orders" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "DELIVERED", "CANCELLED"] : ($section === "deposits" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "COMPLETED", "CANCELLED"] : ["MATCHED", "REVIEW"])) as $status)<option value="{{ $status }}" @selected(request("status") === $status)>{{ $statuses[$status] }}</option>@endforeach</select></label><button type="submit">Lọc kết quả</button><a class="commerce-reset" href="{{ $trash ? route('admin.commerce.index',['section'=>'trash','type'=>$section]) : route('admin.commerce.index',['section'=>$section]) }}">Xóa lọc</a></form></div>
+@endif
+<div class="commerce-summary"><h2>{{ $trash ? 'Thùng rác · '.$sections[$section] : $sections[$section] }}</h2><span class="commerce-count">{{ number_format($records->total(), 0, ",", ".") }} bản ghi</span></div>
 <div class="commerce-table"><table>
 <thead><tr><th>Mã</th><th>Thời gian</th><th>Thông tin</th><th>{{ $section === 'categories' ? 'Số mặt hàng' : 'Số tiền (VNĐ)' }}</th><th>Trạng thái / thao tác</th></tr></thead>
 <tbody>
@@ -101,6 +109,15 @@ Phạm nhân #{{ $record->prisoner_id }}
 <label class="commerce-confirmation"><input name="confirmed" type="checkbox" value="1" required> Đã đối chiếu sao kê, đồng ý ghi nhận giao dịch quá hạn</label>
 <button>Duyệt giao dịch quá hạn</button></form>
 @endif
+@if($trash)
+<p class="commerce-note">Vào thùng rác lúc {{ $record->trashed_at?->timezone('Asia/Ho_Chi_Minh')->format('d/m/Y H:i') }}</p>
+<form class="commerce-action" method="POST" action="{{ route('admin.commerce.restore', [$section, $record->id]) }}">@csrf
+<button>Khôi phục</button></form>
+@else
+@if(in_array($section, ['orders','deposits']) && in_array($record->status, $trashable[$section]))
+<form class="commerce-action" method="POST" action="{{ route('admin.commerce.trash', [$section, $record->id]) }}" onsubmit="return confirm('Chuyển #{{ $record->id }} vào thùng rác?')">@csrf
+<button class="commerce-button--muted">Chuyển vào thùng rác</button></form>
+@endif
 @if($section === 'orders' && in_array($record->status, ['PAYMENT_RECEIVED','PAID','PREPARING']))
 @if(in_array($record->status, ['PAYMENT_RECEIVED','PAID']))
 <form class="commerce-action" method="POST" action="{{ route('admin.commerce.order', $record->id) }}">@csrf
@@ -120,6 +137,7 @@ Phạm nhân #{{ $record->prisoner_id }}
 <form class="commerce-action" method="POST" action="{{ route('admin.commerce.deposit', $record->id) }}">@csrf
 <input type="hidden" name="status" value="COMPLETED">
 <button>Xác nhận đã gửi tiền</button></form>
+@endif
 @endif
 </td></tr>
 @empty<tr><td class="commerce-empty" colspan="5">Chưa có dữ liệu trong mục này.</td></tr>@endforelse
