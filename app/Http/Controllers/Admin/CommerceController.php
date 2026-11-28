@@ -12,6 +12,7 @@ use App\Models\Product;
 use App\Models\ProductCategory;
 use App\Services\CommerceService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -19,10 +20,27 @@ use Illuminate\Validation\ValidationException;
 
 class CommerceController extends Controller
 {
+    /** Thứ tự tab trong trang Đơn hàng và lưu ký. */
+    public const SECTIONS = [
+        'orders' => 'Đơn hàng',
+        'deposits' => 'Tiền lưu ký',
+        'lookup' => 'Tra cứu đơn hàng / tiền lưu ký',
+        'categories' => 'Danh mục mặt hàng',
+        'products' => 'Mặt hàng',
+        'transactions' => 'Giao dịch ngân hàng',
+        'trash' => 'Thùng rác',
+    ];
+
+    private const RECEIVED_STATUSES = ['PAID', 'CREDITED', 'PAYMENT_RECEIVED', 'PREPARING', 'DELIVERED', 'COMPLETED'];
+
     public function index(Request $request)
     {
         $section = $request->query('section', 'orders');
-        abort_unless(in_array($section, ['orders', 'deposits', 'transactions', 'ledger', 'categories', 'products', 'lookup', 'trash']), 404);
+        if ($section === 'ledger') {
+            // Trang Sổ lưu ký cũ đã gộp vào trang Tra cứu.
+            return redirect()->route('admin.commerce.index', ['section' => 'lookup']);
+        }
+        abort_unless(array_key_exists($section, self::SECTIONS), 404);
         if ($section === 'lookup') {
             return $this->lookup($request);
         }
@@ -34,7 +52,6 @@ class CommerceController extends Controller
             'orders' => Order::with('items', 'payment'),
             'deposits' => DepositRequest::with('payment'),
             'transactions' => BankTransaction::with('payment'),
-            'ledger' => PrisonerLedgerEntry::query(),
             'categories' => ProductCategory::withCount('products'),
             'products' => Product::with('productCategory'),
         };
@@ -46,6 +63,7 @@ class CommerceController extends Controller
         }
 
         return view('admin.commerce.index', [
+            'sections' => self::SECTIONS,
             'section' => $section,
             'trash' => $trash,
             'records' => $query->latest()->paginate(30)->withQueryString(),
@@ -53,26 +71,81 @@ class CommerceController extends Controller
         ]);
     }
 
-    /** Tra cứu theo tên hoặc số giam: phạm nhân đã nhận tiền lưu ký / đơn hàng thế nào. */
+    /** Tra cứu đơn hàng / tiền lưu ký theo tên, số giam và/hoặc khoảng ngày tạo (giờ Việt Nam). */
     private function lookup(Request $request)
     {
-        $keyword = trim((string) $request->query('q', ''));
-        $prisoners = collect();
-        $orders = $deposits = $ledgerTotals = collect();
-        if (mb_strlen($keyword) >= 2) {
+        $filters = $request->validate([
+            'q' => 'nullable|string|max:100',
+            'from' => 'nullable|date_format:Y-m-d',
+            'to' => 'nullable|date_format:Y-m-d',
+        ]);
+        $keyword = trim((string) ($filters['q'] ?? ''));
+        $tz = 'Asia/Ho_Chi_Minh';
+        $from = ! empty($filters['from']) ? Carbon::createFromFormat('Y-m-d', $filters['from'], $tz)->startOfDay()->utc() : null;
+        $to = ! empty($filters['to']) ? Carbon::createFromFormat('Y-m-d', $filters['to'], $tz)->endOfDay()->utc() : null;
+        if ($from && $to && $from->gt($to)) {
+            throw ValidationException::withMessages(['to' => '“Đến ngày” phải bằng hoặc sau “Từ ngày”.']);
+        }
+        if ($keyword !== '' && mb_strlen($keyword) < 2) {
+            throw ValidationException::withMessages(['q' => 'Nhập ít nhất 2 ký tự tên hoặc số giam.']);
+        }
+        $hasKeyword = $keyword !== '';
+        $searched = $hasKeyword || $from || $to;
+        $inRange = function ($query) use ($from, $to) {
+            if ($from) {
+                $query->where('created_at', '>=', $from);
+            }
+            if ($to) {
+                $query->where('created_at', '<=', $to);
+            }
+        };
+
+        $prisoners = null;
+        $orders = $deposits = $ledger = collect();
+        $totals = null;
+        if ($searched) {
             $like = '%'.addcslashes($keyword, '%_\\').'%';
-            $prisoners = Prisoner::query()
-                ->where(fn ($query) => $query->where('prisoner_code', 'like', $like)
-                    ->orWhereHas('translations', fn ($t) => $t->where('title', 'like', $like)))
-                ->orderBy('prisoner_code')->limit(20)->get();
-            $ids = $prisoners->pluck('id');
-            $orders = Order::with('items', 'payment')->whereIn('prisoner_id', $ids)->latest()->get()->groupBy('prisoner_id');
-            $deposits = DepositRequest::with('payment')->whereIn('prisoner_id', $ids)->latest()->get()->groupBy('prisoner_id');
-            $ledgerTotals = PrisonerLedgerEntry::whereIn('prisoner_id', $ids)
-                ->selectRaw('prisoner_id, SUM(amount) as total')->groupBy('prisoner_id')->pluck('total', 'prisoner_id');
+            $prisonerQuery = Prisoner::query()
+                ->when($hasKeyword, fn ($query) => $query->where(fn ($query) => $query->where('prisoner_code', 'like', $like)
+                    ->orWhereHas('translations', fn ($t) => $t->where('title', 'like', $like))))
+                // Chỉ lọc theo ngày: lấy các phạm nhân có đơn hàng / lưu ký tạo trong khoảng đó.
+                ->when(! $hasKeyword, fn ($query) => $query->where(fn ($query) => $query
+                    ->whereIn('id', Order::query()->where($inRange)->select('prisoner_id'))
+                    ->orWhereIn('id', DepositRequest::query()->where($inRange)->select('prisoner_id'))));
+            $scope = function ($query) use ($inRange, $hasKeyword, $prisonerQuery) {
+                $query->where($inRange)->when($hasKeyword, fn ($q) => $q->whereIn('prisoner_id', (clone $prisonerQuery)->select('id')));
+            };
+            $totals = [
+                'deposit_received' => DepositRequest::where($scope)->whereIn('status', self::RECEIVED_STATUSES)->sum('amount'),
+                'deposit_received_count' => DepositRequest::where($scope)->whereIn('status', self::RECEIVED_STATUSES)->count(),
+                'deposit_completed' => DepositRequest::where($scope)->where('status', 'COMPLETED')->sum('amount'),
+                'deposit_processing' => DepositRequest::where($scope)->whereIn('status', ['CREDITED', 'PAYMENT_RECEIVED', 'PREPARING'])->count(),
+                'order_paid' => Order::where($scope)->whereIn('status', self::RECEIVED_STATUSES)->sum('total'),
+                'order_paid_count' => Order::where($scope)->whereIn('status', self::RECEIVED_STATUSES)->count(),
+                'order_delivered_count' => Order::where($scope)->where('status', 'DELIVERED')->count(),
+            ];
+
+            $prisoners = $prisonerQuery->orderBy('prisoner_code')->paginate(20)->withQueryString();
+            $ids = $prisoners->getCollection()->pluck('id');
+            $orders = Order::with('items', 'payment')->whereIn('prisoner_id', $ids)->where($inRange)->latest()->get()->groupBy('prisoner_id');
+            $depositList = DepositRequest::with('payment')->whereIn('prisoner_id', $ids)->where($inRange)->latest()->get();
+            $ledger = PrisonerLedgerEntry::whereIn('deposit_request_id', $depositList->pluck('id'))->get()->keyBy('deposit_request_id');
+            $deposits = $depositList->groupBy('prisoner_id');
         }
 
-        return view('admin.commerce.lookup', compact('keyword', 'prisoners', 'orders', 'deposits', 'ledgerTotals'));
+        return view('admin.commerce.lookup', [
+            'sections' => self::SECTIONS,
+            'keyword' => $keyword,
+            'from' => $filters['from'] ?? '',
+            'to' => $filters['to'] ?? '',
+            'searched' => $searched,
+            'prisoners' => $prisoners,
+            'orders' => $orders,
+            'deposits' => $deposits,
+            'ledger' => $ledger,
+            'totals' => $totals,
+            'received' => self::RECEIVED_STATUSES,
+        ]);
     }
 
     public function category(Request $request)
@@ -165,18 +238,9 @@ class CommerceController extends Controller
         return back()->with('success', 'Đã cập nhật trạng thái lưu ký.');
     }
 
-    /** Trạng thái đã xong, được phép chuyển vào thùng rác. */
-    private const TRASHABLE = [
-        'orders' => ['DELIVERED', 'CANCELLED'],
-        'deposits' => ['COMPLETED', 'CANCELLED'],
-    ];
-
     public function trash(string $type, int $id)
     {
         $record = $this->trashRecord($type, $id);
-        if (! in_array($record->status, self::TRASHABLE[$type], true)) {
-            throw ValidationException::withMessages(['status' => 'Chỉ chuyển vào thùng rác khi đã hoàn tất hoặc đã hủy.']);
-        }
         $record->update(['trashed_at' => now()]);
 
         return back()->with('success', 'Đã chuyển #'.$record->id.' vào thùng rác.');
@@ -191,7 +255,7 @@ class CommerceController extends Controller
 
     private function trashRecord(string $type, int $id): Order|DepositRequest
     {
-        abort_unless(isset(self::TRASHABLE[$type]), 404);
+        abort_unless(in_array($type, ['orders', 'deposits'], true), 404);
 
         return ($type === 'orders' ? Order::query() : DepositRequest::query())->findOrFail($id);
     }
