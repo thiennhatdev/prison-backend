@@ -46,7 +46,7 @@ class CommerceController extends Controller
         }
         $trash = $section === 'trash';
         if ($trash) {
-            $section = $request->query('type') === 'deposits' ? 'deposits' : 'orders';
+            $section = in_array($request->query('type'), ['deposits', 'transactions'], true) ? $request->query('type') : 'orders';
         }
         $query = match ($section) {
             'orders' => Order::with('items', 'payment'),
@@ -55,7 +55,7 @@ class CommerceController extends Controller
             'categories' => ProductCategory::withCount('products'),
             'products' => Product::with('productCategory'),
         };
-        if (in_array($section, ['orders', 'deposits'])) {
+        if (in_array($section, ['orders', 'deposits', 'transactions'])) {
             $trash ? $query->whereNotNull('trashed_at') : $query->whereNull('trashed_at');
         }
         if ($request->filled('status') && in_array($section, ['orders', 'deposits', 'transactions'])) {
@@ -253,11 +253,16 @@ class CommerceController extends Controller
         return back()->with('success', 'Đã khôi phục #'.$id.'.');
     }
 
-    private function trashRecord(string $type, int $id): Order|DepositRequest
+    private function trashRecord(string $type, int $id): Order|DepositRequest|BankTransaction
     {
-        abort_unless(in_array($type, ['orders', 'deposits'], true), 404);
+        $query = match ($type) {
+            'orders' => Order::query(),
+            'deposits' => DepositRequest::query(),
+            'transactions' => BankTransaction::query(),
+            default => abort(404),
+        };
 
-        return ($type === 'orders' ? Order::query() : DepositRequest::query())->findOrFail($id);
+        return $query->findOrFail($id);
     }
 
     public function reconcileTransaction(Request $request, int $id, CommerceService $service)

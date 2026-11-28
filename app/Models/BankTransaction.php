@@ -8,7 +8,7 @@ class BankTransaction extends Model
 {
     protected $guarded = ['id'];
 
-    protected $casts = ['payload' => 'array', 'reconciled_at' => 'datetime'];
+    protected $casts = ['payload' => 'array', 'reconciled_at' => 'datetime', 'trashed_at' => 'datetime'];
 
     public function payment()
     {

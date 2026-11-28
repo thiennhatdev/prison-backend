@@ -46,6 +46,7 @@
 <nav class="commerce-tabs" aria-label="Loại trong thùng rác">
 <a href="{{ route('admin.commerce.index', ['section'=>'trash','type'=>'orders']) }}" @if($section === 'orders') aria-current="page" @endif>Đơn hàng</a>
 <a href="{{ route('admin.commerce.index', ['section'=>'trash','type'=>'deposits']) }}" @if($section === 'deposits') aria-current="page" @endif>Tiền lưu ký</a>
+<a href="{{ route('admin.commerce.index', ['section'=>'trash','type'=>'transactions']) }}" @if($section === 'transactions') aria-current="page" @endif>Giao dịch ngân hàng</a>
 </nav>
 @endif
 <div class="commerce-panel"><form class="commerce-form" method="GET">@if($trash)<input type="hidden" name="section" value="trash"><input type="hidden" name="type" value="{{ $section }}">@else<input type="hidden" name="section" value="{{ $section }}">@endif<label>Trạng thái<select name="status"><option value="">Tất cả trạng thái</option>@foreach(($section === "orders" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "DELIVERED", "CANCELLED"] : ($section === "deposits" ? ["AWAITING_PAYMENT", "PAYMENT_RECEIVED", "PREPARING", "COMPLETED", "CANCELLED"] : ["MATCHED", "REVIEW"])) as $status)<option value="{{ $status }}" @selected(request("status") === $status)>{{ $statuses[$status] }}</option>@endforeach</select></label><button type="submit">Lọc kết quả</button><a class="commerce-reset" href="{{ $trash ? route('admin.commerce.index',['section'=>'trash','type'=>$section]) : route('admin.commerce.index',['section'=>$section]) }}">Xóa lọc</a></form></div>
@@ -95,14 +96,14 @@ Phạm nhân #{{ $record->prisoner_id }}
 @endif
 </td><td class="commerce-amount">{{ number_format($section === 'categories' ? $record->products_count : ($record->total ?? $record->amount ?? $record->price), 0, ',', '.') }}</td>
 <td><span class="commerce-status commerce-status--{{ strtolower($record->status ?? ($section === "ledger" ? "credited" : ($record->is_active ? "active" : "inactive"))) }}">{{ $statuses[$record->status] ?? ($section === "ledger" ? "Đã ghi có" : ($record->is_active ? ($section === 'categories' ? 'Hiển thị' : 'Đang bán') : ($section === 'categories' ? 'Ẩn' : 'Ngừng bán'))) }}</span>
-@if($section === 'transactions' && $record->status === 'REVIEW' && $record->reason === 'UNKNOWN_PAYMENT')
+@if(! $trash && $section === 'transactions' && $record->status === 'REVIEW' && $record->reason === 'UNKNOWN_PAYMENT')
 <form class="commerce-action commerce-reconcile" method="POST" action="{{ route('admin.commerce.transaction.reconcile', $record->id) }}">@csrf
 <label>Mã chuyển khoản trên đơn hàng <input name="payment_code" type="text" maxlength="22" required placeholder="DH..."></label>
 <label>Ghi chú đối soát <input name="note" maxlength="500" minlength="10" required placeholder="Đã kiểm tra sao kê và người chuyển"></label>
 <label class="commerce-confirmation"><input name="confirmed" type="checkbox" value="1" required> Đã đối chiếu sao kê và xác nhận đúng đơn</label>
 <button>Ghi nhận thanh toán</button></form>
 @endif
-@if($section === 'transactions' && $record->status === 'REVIEW' && $record->reason === 'PAYMENT_EXPIRED' && $record->payment_id)
+@if(! $trash && $section === 'transactions' && $record->status === 'REVIEW' && $record->reason === 'PAYMENT_EXPIRED' && $record->payment_id)
 <form class="commerce-action commerce-reconcile" method="POST" action="{{ route('admin.commerce.transaction.approve-expired', $record->id) }}">@csrf
 <p>Chuyển khoản sau khi mã QR hết hạn cho thanh toán #{{ $record->payment_id }}{{ $record->payment ? ' ('.$record->payment->code.', '.number_format($record->payment->amount, 0, ',', '.').' VNĐ)' : '' }}.</p>
 <label>Ghi chú duyệt <input name="note" maxlength="500" minlength="10" required placeholder="Đã kiểm tra sao kê, đúng người chuyển"></label>
@@ -116,6 +117,10 @@ Phạm nhân #{{ $record->prisoner_id }}
 @else
 @if(in_array($section, ['orders','deposits']))
 <form class="commerce-action" method="POST" action="{{ route('admin.commerce.trash', [$section, $record->id]) }}" onsubmit="return confirm('{{ in_array($record->status, $trashable[$section]) ? 'Chuyển #'.$record->id.' vào thùng rác? (Chỉ ẩn trong admin, thân nhân vẫn thấy trong lịch sử.)' : '#'.$record->id.' chưa hoàn tất (vẫn có thể nhận tiền / cần xử lý). Chỉ ẩn trong admin, thân nhân vẫn thấy. Vẫn chuyển vào thùng rác?' }}')">@csrf
+<button class="commerce-button--muted">Chuyển vào thùng rác</button></form>
+@endif
+@if($section === 'transactions')
+<form class="commerce-action" method="POST" action="{{ route('admin.commerce.trash', ['transactions', $record->id]) }}" onsubmit="return confirm('{{ $record->status === 'REVIEW' ? 'Giao dịch #'.$record->id.' đang CẦN ĐỐI SOÁT (tiền đã vào tài khoản). Chỉ chuyển vào thùng rác nếu đã kiểm tra là giao dịch test / không liên quan. Tiếp tục?' : 'Chuyển giao dịch #'.$record->id.' vào thùng rác?' }}')">@csrf
 <button class="commerce-button--muted">Chuyển vào thùng rác</button></form>
 @endif
 @if($section === 'orders' && in_array($record->status, ['PAYMENT_RECEIVED','PAID','PREPARING']))
