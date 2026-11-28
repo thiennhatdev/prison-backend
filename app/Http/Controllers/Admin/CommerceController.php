@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\BankTransaction;
 use App\Models\DepositRequest;
 use App\Models\Order;
+use App\Models\Prisoner;
 use App\Models\PrisonerLedgerEntry;
 use App\Models\Product;
 use App\Models\ProductCategory;
@@ -21,7 +22,10 @@ class CommerceController extends Controller
     public function index(Request $request)
     {
         $section = $request->query('section', 'orders');
-        abort_unless(in_array($section, ['orders', 'deposits', 'transactions', 'ledger', 'categories', 'products']), 404);
+        abort_unless(in_array($section, ['orders', 'deposits', 'transactions', 'ledger', 'categories', 'products', 'lookup']), 404);
+        if ($section === 'lookup') {
+            return $this->lookup($request);
+        }
         $query = match ($section) {
             'orders' => Order::with('items', 'payment'),
             'deposits' => DepositRequest::with('payment'),
@@ -39,6 +43,28 @@ class CommerceController extends Controller
             'records' => $query->latest()->paginate(30)->withQueryString(),
             'categories' => ProductCategory::orderBy('position')->orderBy('name')->get(),
         ]);
+    }
+
+    /** Tra cứu theo tên hoặc số giam: phạm nhân đã nhận tiền lưu ký / đơn hàng thế nào. */
+    private function lookup(Request $request)
+    {
+        $keyword = trim((string) $request->query('q', ''));
+        $prisoners = collect();
+        $orders = $deposits = $ledgerTotals = collect();
+        if (mb_strlen($keyword) >= 2) {
+            $like = '%'.addcslashes($keyword, '%_\\').'%';
+            $prisoners = Prisoner::query()
+                ->where(fn ($query) => $query->where('prisoner_code', 'like', $like)
+                    ->orWhereHas('translations', fn ($t) => $t->where('title', 'like', $like)))
+                ->orderBy('prisoner_code')->limit(20)->get();
+            $ids = $prisoners->pluck('id');
+            $orders = Order::with('items', 'payment')->whereIn('prisoner_id', $ids)->latest()->get()->groupBy('prisoner_id');
+            $deposits = DepositRequest::with('payment')->whereIn('prisoner_id', $ids)->latest()->get()->groupBy('prisoner_id');
+            $ledgerTotals = PrisonerLedgerEntry::whereIn('prisoner_id', $ids)
+                ->selectRaw('prisoner_id, SUM(amount) as total')->groupBy('prisoner_id')->pluck('total', 'prisoner_id');
+        }
+
+        return view('admin.commerce.lookup', compact('keyword', 'prisoners', 'orders', 'deposits', 'ledgerTotals'));
     }
 
     public function category(Request $request)

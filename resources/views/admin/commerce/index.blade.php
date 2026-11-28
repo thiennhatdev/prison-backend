@@ -1,10 +1,10 @@
 @extends('twill::layouts.free')
 @push('extra_css')
-<link rel="stylesheet" href="{{ asset('css/commerce.css') }}?v=3">
+<link rel="stylesheet" href="{{ asset('css/commerce.css') }}?v=4">
 @endpush
 @section('customPageContent')
 @php
-    $sections = ['orders'=>'Đơn hàng','deposits'=>'Tiền lưu ký','transactions'=>'Giao dịch ngân hàng','ledger'=>'Sổ lưu ký','categories'=>'Danh mục mặt hàng','products'=>'Mặt hàng'];
+    $sections = ['orders'=>'Đơn hàng','deposits'=>'Tiền lưu ký','transactions'=>'Giao dịch ngân hàng','ledger'=>'Sổ lưu ký','categories'=>'Danh mục mặt hàng','products'=>'Mặt hàng','lookup'=>'Tra cứu phạm nhân'];
     $statuses = ['AWAITING_PAYMENT'=>'Chờ thanh toán','PENDING'=>'Chờ thanh toán','PAID'=>'Đã nhận tiền','PAYMENT_RECEIVED'=>'Đã nhận tiền','PREPARING'=>'Đang chuẩn bị','DELIVERED'=>'Đã giao hàng','CREDITED'=>'Đã nhận tiền','COMPLETED'=>'Đã gửi tiền thành công','MATCHED'=>'Đã đối soát','REVIEW'=>'Cần đối soát','CANCELLED'=>'Đã hủy','EXPIRED'=>'Hết hạn'];
     if ($section === 'deposits') {
         $statuses['PREPARING'] = 'Đang chuẩn bị tiền';

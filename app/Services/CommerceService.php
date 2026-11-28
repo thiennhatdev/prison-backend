@@ -380,7 +380,9 @@ class CommerceService
         }
         $va = $this->va->createOrder($code, $amount);
         if (! empty($va['expired_at'])) {
-            $vaExpiry = \Illuminate\Support\Carbon::parse($va['expired_at'], 'Asia/Ho_Chi_Minh');
+            // SePay trả giờ Việt Nam; đổi về múi giờ app (UTC) trước khi lưu, nếu không DB sẽ lưu lệch +7 tiếng.
+            $vaExpiry = \Illuminate\Support\Carbon::parse($va['expired_at'], 'Asia/Ho_Chi_Minh')
+                ->setTimezone(config('app.timezone'));
             $expiresAt = $vaExpiry->lessThan($expiresAt) ? $vaExpiry : $expiresAt;
         }
 
@@ -430,6 +432,9 @@ class CommerceService
         ]);
         $data['is_virtual_account'] = (bool) $payment->va_number;
         $data['is_expired'] = $payment->status === 'EXPIRED' || ($payment->status === 'PENDING' && $payment->expires_at->isPast());
+        // Số giây còn hiệu lực, app dùng để đếm ngược mà không phụ thuộc múi giờ của máy.
+        $data['expires_in_seconds'] = $payment->status === 'PENDING'
+            ? max(0, (int) now()->diffInSeconds($payment->expires_at, false)) : 0;
 
         return $data;
     }

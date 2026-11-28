@@ -34,7 +34,7 @@
 .commerce-detail p{margin:8px 0}
 .commerce-amount{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;color:#0f172a}
 .commerce-status{display:inline-block;padding:4px 10px;border-radius:6px;background:#eff6ff;color:#1d4ed8;font-size:11px;font-weight:700;white-space:nowrap}
-.commerce-status--paid,.commerce-status--payment_received,.commerce-status--credited,.commerce-status--matched,.commerce-status--delivered,.commerce-status--active{background:#ecfdf5;color:#047857}
+.commerce-status--paid,.commerce-status--payment_received,.commerce-status--credited,.commerce-status--matched,.commerce-status--delivered,.commerce-status--completed,.commerce-status--active{background:#ecfdf5;color:#047857}
 .commerce-status--review,.commerce-status--awaiting_payment,.commerce-status--pending{background:#fffbeb;color:#b45309}
 .commerce-status--inactive{background:#f1f5f9;color:#64748b}
 .commerce-action{margin-top:12px}
@@ -52,3 +52,11 @@
 .commerce-pagination a{padding:7px 12px;border:1px solid var(--commerce-border);border-radius:6px;background:white;color:#334155;text-decoration:none}
 .commerce-pagination a:hover{color:#2563eb;border-color:#93c5fd}
 @media(max-width:768px){.commerce-page{padding:16px;margin-top:16px;border-radius:10px}.commerce-page h1{font-size:24px}.commerce-tabs{gap:4px}.commerce-tabs a{padding:9px 12px;font-size:12px}.commerce-panel{padding:16px}.commerce-form label{flex-basis:100%}.commerce-pagination{justify-content:center}.commerce-summary{align-items:flex-start}.commerce-count{white-space:nowrap}}
+
+.commerce-status--preparing{background:#eff6ff;color:#1d4ed8}
+.commerce-status--cancelled,.commerce-status--expired{background:#fef2f2;color:#b91c1c}
+.commerce-lookup-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;margin:16px 0}
+.commerce-lookup-card h3{margin:0 0 4px;font-size:18px}
+.commerce-lookup-stats{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
+.commerce-lookup-stats div{background:#f8fafc;border-radius:8px;padding:10px 14px;min-width:160px}
+.commerce-lookup-stats strong{display:block;font-size:18px}

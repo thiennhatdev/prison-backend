@@ -12,6 +12,12 @@ class Payment extends Model
 
     protected $hidden = ['idempotency_key', 'request_hash', 'sepay_order_id', 'bank_account_number'];
 
+    /** Trả thời gian trong JSON theo giờ Việt Nam, kèm offset (vd 2026-11-28T09:00:00+07:00). */
+    protected function serializeDate(\DateTimeInterface $date): string
+    {
+        return \Illuminate\Support\Carbon::instance($date)->setTimezone('Asia/Ho_Chi_Minh')->toIso8601String();
+    }
+
     public function order()
     {
         return $this->belongsTo(Order::class);
