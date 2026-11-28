@@ -113,6 +113,24 @@ class CommerceController extends Controller
         return back()->with('success', 'Đã cập nhật đơn hàng.');
     }
 
+    public function deposit(Request $request, int $id)
+    {
+        $data = $request->validate(['status' => 'required|in:PREPARING,COMPLETED']);
+        DB::transaction(function () use ($id, $data) {
+            $deposit = DepositRequest::whereKey($id)->lockForUpdate()->firstOrFail();
+            // CREDITED: trạng thái cũ trước khi tách bước, coi như "đã nhận tiền".
+            $allowedFrom = $data['status'] === 'PREPARING'
+                ? ['PAYMENT_RECEIVED', 'CREDITED']
+                : ['PAYMENT_RECEIVED', 'CREDITED', 'PREPARING'];
+            if (! in_array($deposit->status, $allowedFrom, true) || $deposit->payment?->status !== 'PAID') {
+                throw ValidationException::withMessages(['status' => 'Yêu cầu lưu ký chưa nhận tiền hoặc trạng thái không hợp lệ.']);
+            }
+            $deposit->update($data);
+        });
+
+        return back()->with('success', 'Đã cập nhật trạng thái lưu ký.');
+    }
+
     public function reconcileTransaction(Request $request, int $id, CommerceService $service)
     {
         $data = $request->validate([

@@ -156,7 +156,7 @@ class CommerceService
                     'prisoner_id' => $deposit->prisoner_id, 'deposit_request_id' => $deposit->id,
                     'bank_transaction_id' => $transaction->id, 'amount' => $payment->amount,
                 ]);
-                $deposit->update(['status' => 'CREDITED']);
+                $deposit->update(['status' => 'PAYMENT_RECEIVED']);
             }
             $transaction->fill(['status' => 'MATCHED', 'reason' => null])->save();
         }, 3);
@@ -269,7 +269,7 @@ class CommerceService
                     'prisoner_id' => $deposit->prisoner_id, 'deposit_request_id' => $deposit->id,
                     'bank_transaction_id' => $transaction->id, 'amount' => $payment->amount,
                 ]);
-                $deposit->update(['status' => 'CREDITED']);
+                $deposit->update(['status' => 'PAYMENT_RECEIVED']);
             }
 
             $payment->update(['status' => 'PAID', 'paid_at' => now()]);

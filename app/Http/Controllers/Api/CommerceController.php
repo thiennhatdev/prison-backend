@@ -121,7 +121,7 @@ class CommerceController extends Controller
 
     private const ORDER_STATUSES = ['AWAITING_PAYMENT', 'PAYMENT_RECEIVED', 'PREPARING', 'DELIVERED', 'CANCELLED'];
 
-    private const DEPOSIT_STATUSES = ['AWAITING_PAYMENT', 'CREDITED', 'CANCELLED'];
+    private const DEPOSIT_STATUSES = ['AWAITING_PAYMENT', 'PAYMENT_RECEIVED', 'PREPARING', 'COMPLETED', 'CANCELLED'];
 
     public function product(int $id)
     {
