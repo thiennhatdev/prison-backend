@@ -37,7 +37,7 @@ class PostController extends Controller
     public function list(Request $request)
     {
         $posts = $this->postRepository->list(
-            $request->input('limit', 10)
+            min(max((int) $request->input('limit', 10), 1), 50)
         );  
 
         return response()->json([

@@ -56,19 +56,30 @@ class AuthController extends Controller
     public function login(Request $request)
     {
        
-        $zaloToken = $request->access_token;
-        $name = $request->name;
-        $phoneToken = $request->phoneToken;
-        
-        // $secretKey = config('services.zalo.app_secret');
-        $secretKey = env('ZALO_APP_SECRET', 'qBFDBMRoY3S3PYvoeWv6');
+        // Ép kiểu chuỗi cho mọi credential đầu vào (chặn type-juggling kiểu CVE-2026-114509).
+        $request->validate([
+            'access_token' => ['required', 'string', 'max:2048'],
+            'phoneToken' => ['nullable', 'string', 'max:2048'],
+            'name' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $zaloToken = (string) $request->input('access_token');
+        $name = $request->input('name');
+        $phoneToken = (string) $request->input('phoneToken', '');
+
+        // KHÔNG hard-code secret trong code. Đặt ZALO_APP_SECRET trong .env.
+        $secretKey = config('services.zalo.app_secret');
+        if (! is_string($secretKey) || $secretKey === '') {
+            \Log::critical('ZALO_APP_SECRET chưa được cấu hình.');
+            return response()->json(['message' => 'Hệ thống đăng nhập chưa sẵn sàng.'], 503);
+        }
         // Call Zalo API lấy profile
         $proof = hash_hmac(
             'sha256',
             $zaloToken,
             $secretKey
         );
-        $profile = Http::get(
+        $profile = Http::timeout(10)->get(
             'https://graph.zalo.me/v2.0/me',
             [
                 'access_token' => $zaloToken,
@@ -82,16 +93,16 @@ class AuthController extends Controller
             ], 401);
         }
 
-        $phoneResponse = Http::withHeaders([
+        $phoneResponse = Http::timeout(10)->withHeaders([
             'access_token' => $zaloToken,
             'code' => $phoneToken,
             'secret_key' => $secretKey,
         ])->get('https://graph.zalo.me/v2.0/me/info');
 
         if ($phoneResponse->failed()) {
-            throw new \Exception(
-                'Zalo API error: ' . $phoneResponse->body()
-            );
+            // Không trả body lỗi của Zalo ra ngoài (có thể lộ thông tin), chỉ ghi log.
+            \Log::warning('Zalo phone API error', ['status' => $phoneResponse->status()]);
+            return response()->json(['message' => 'Không lấy được số điện thoại từ Zalo.'], 502);
         }
 
         $phone = $phoneResponse->json('data.number');
@@ -99,25 +110,21 @@ class AuthController extends Controller
         $phoneInPrisoner = false;
 
         if ($phone) {
-            $convertedPhone = preg_replace('/^84/', '0', $phone);
-            $phoneInPrisoner = Prisoner::all()->contains(function ($prisoner) use ($request, $convertedPhone) {
-                return collect($prisoner->phones)
-                   ->pluck('phone')
-                    ->contains($convertedPhone);
-            });
+            $phoneInPrisoner = Prisoner::hasRelativePhone($phone);
         }
 
             $customer = Customer::firstOrNew([
                 'zalo_id' => $profile['id'],
             ]);
 
-            // Chỉ set role khi tạo Customer mới
+            // Chỉ set role + kích hoạt khi tạo Customer mới.
+            // (Trước đây mỗi lần login đều set is_active = 1 => tài khoản bị admin khóa tự mở lại.)
             if (!$customer->exists) {
                 $customer->role = 'CUSTOMER';
+                $customer->is_active = 1;
             }
 
             $customer->name = $profile['name'] ?? $name ?? null;
-            $customer->is_active = 1;
 
             if ($phone) {
                 $customer->phone = $phone;

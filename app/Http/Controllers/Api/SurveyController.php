@@ -21,7 +21,7 @@ class SurveyController extends Controller
 
      public function detail() 
     {
-        $detail = $this->surveyRepository->detail($this->request->id);
+        $detail = $this->surveyRepository->detail($this->request->id, $this->request->user()->id);
     
         return response()->json([
             'success' => true,
@@ -32,7 +32,8 @@ class SurveyController extends Controller
     public function list(Request $request)
     {
         $posts = $this->surveyRepository->list(
-            $request->input('limit', 10)
+            min(max((int) $request->input('limit', 10), 1), 50),
+            $request->user()->id
         );  
 
         return response()->json([
@@ -44,8 +45,9 @@ class SurveyController extends Controller
      public function create(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'description' => 'required|string',
-            'point' => 'required|integer',
+            'description' => 'required|string|max:5000',
+            'point' => 'required|integer|min:1|max:10',
+            'code' => 'nullable|string|max:200',
         ], [
             'description.required' => 'Đánh giá là bắt buộc',
             'point.required' => 'Điểm đánh giá là bắt buộc',
@@ -66,6 +68,7 @@ class SurveyController extends Controller
             'code' => $request->code,
             'point' => $request->point,
             'published' => 1,
+            'customer_id' => $request->user()->id,
         ]);
 
         return response()->json([

@@ -13,6 +13,10 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prepend(\App\Http\Middleware\LogAccess::class);
+        // Rate limit mặc định cho toàn bộ /api (limiter 'api' định nghĩa trong AppServiceProvider).
+        $middleware->throttleApi();
+        // Chống dò mật khẩu admin Twill (Twill không tự giới hạn số lần đăng nhập).
+        $middleware->web(append: [\App\Http\Middleware\ThrottleAdminLogin::class]);
         //
         $middleware->alias([
             'role' => \App\Http\Middleware\CheckRole::class,

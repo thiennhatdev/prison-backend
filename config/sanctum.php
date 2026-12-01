@@ -50,7 +50,7 @@ return [
     |
     */
 
-    'expiration' => null,
+    'expiration' => env('SANCTUM_EXPIRATION', 60 * 24 * 30), // phút; token hết hạn sau 30 ngày
 
     /*
     |--------------------------------------------------------------------------

@@ -4,13 +4,17 @@ namespace App\Exports;
 
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
+use App\Exports\Concerns\EscapesSpreadsheetFormulas;
 use App\Models\VisitationSchedule;
 use App\Enums\PtEnum;
 use App\Enums\VisitGroupEnum;
 use App\Enums\ChildVisitGroupEnum;
 
-class VisitationScheduleExport implements FromCollection, WithHeadings
+class VisitationScheduleExport implements FromCollection, WithHeadings, WithCustomValueBinder
 {
+    use EscapesSpreadsheetFormulas;
+
     public function __construct(
         protected $items
     ) {}

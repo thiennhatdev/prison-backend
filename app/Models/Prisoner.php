@@ -66,4 +66,36 @@ class Prisoner extends Model implements Sortable
         return $this->to?->label() ?? '';
     }
     
+
+    /**
+     * Số điện thoại có nằm trong danh sách thân nhân của ít nhất 1 phạm nhân không.
+     * Lọc sơ bộ bằng SQL theo 9 số cuối (không tải toàn bộ bảng vào RAM),
+     * sau đó so khớp lại đúng như logic cũ trên tập nhỏ còn lại.
+     */
+    /** SĐT có nằm trong danh sách thân nhân của CHÍNH phạm nhân này không. */
+    public function hasPhone(?string $phone): bool
+    {
+        $phone = preg_replace('/^84/', '0', (string) $phone);
+        if ($phone === '') {
+            return false;
+        }
+
+        return collect($this->phones ?? [])->pluck('phone')->filter(fn ($p) => (string) $p !== '')->contains($phone);
+    }
+
+    public static function hasRelativePhone(?string $phone): bool
+    {
+        $phone = preg_replace('/^84/', '0', (string) $phone);
+        $digits = substr(preg_replace('/\D/', '', $phone), -9);
+        if ($phone === '' || strlen($digits) < 9) {
+            return false;
+        }
+
+        return static::query()
+            ->where('phones', 'like', '%' . $digits . '%')
+            ->select(['id', 'phones'])
+            ->limit(200)
+            ->get()
+            ->contains(fn ($prisoner) => collect($prisoner->phones)->pluck('phone')->contains($phone));
+    }
 }

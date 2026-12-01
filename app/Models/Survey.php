@@ -23,7 +23,10 @@ class Survey extends Model implements Sortable
         'point',
         'description',
         'position',
+        'customer_id',
     ];
+
+    protected $hidden = ['customer_id'];
     
     public $slugAttributes = [
         'title',

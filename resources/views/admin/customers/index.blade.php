@@ -292,7 +292,7 @@
     type="button"
     class="btn btn-primary"
     style=" white-space: nowrap"
-    onclick="openPhoneModal({{ $customer->id }}, '{{ $customer->phone }}')"
+    onclick="openPhoneModal({{ (int) $customer->id }}, @js((string) $customer->phone))"
 >
     Sửa SĐT
 </button>

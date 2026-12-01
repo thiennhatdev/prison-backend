@@ -19,11 +19,12 @@ class SurveyRepository extends ModuleRepository
         $this->model = $model;
     }
 
-    public function detail($id)
+    public function detail($id, $customerId)
     {
         $detail = Survey::where('id', $id)
-            ->published() 
-            ->first();
+            ->where('customer_id', $customerId)
+            ->published()
+            ->firstOrFail();
         return [
                     'id' => $detail->id,
                     'title' => $detail->title,
@@ -34,9 +35,10 @@ class SurveyRepository extends ModuleRepository
             ];
     }
 
-    public function list($limit = 10)
+    public function list($limit, $customerId)
     {
         return $this->model
+            ->where('customer_id', $customerId)
             ->published()
             ->latest()
             ->paginate($limit);

@@ -18,10 +18,24 @@ class VisitationScheduleController extends Controller
     public function store(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'prisoner_name' => 'required',
-            'prisoner_code' => 'required',
-            'pt' => 'required',
-            'toPhamNhan' => 'required',
+            'prisoner_name' => 'required|string|max:255',
+            'prisoner_code' => 'required|string|max:100',
+            'pt' => ['required', \Illuminate\Validation\Rule::enum(\App\Enums\PtEnum::class)],
+            'toPhamNhan' => ['required', \Illuminate\Validation\Rule::enum(\App\Enums\ToPhamNhanEnum::class)],
+            'visitGroup' => ['nullable', \Illuminate\Validation\Rule::enum(VisitGroupEnum::class)],
+            'childVisitGroup' => ['nullable', \Illuminate\Validation\Rule::enum(\App\Enums\ChildVisitGroupEnum::class)],
+            'visitEndTime' => ['nullable', 'date_format:H:i'],
+            'identification' => 'nullable|string|max:255',
+            'reason' => 'nullable|string|max:1000',
+            'prisoner_sex' => 'nullable|in:MALE,FEMALE',
+            'prisoner_birthday' => 'nullable|string|max:50',
+            'prisoner_address' => 'nullable|string|max:500',
+            'relatives' => 'nullable|array|max:10',
+            'relatives.*' => 'array',
+            'relatives.*.username' => 'nullable|string|max:255',
+            'relatives.*.cccd' => 'nullable|string|max:20',
+            'relatives.*.phone' => 'nullable|string|max:20',
+            'relatives.*.address' => 'nullable|string|max:500',
             'visitDate' => 'required|date',
             'visitTime' => ['required', 'date_format:H:i'],
             'count' => 'required|integer|min:1|max:5',
@@ -40,6 +54,9 @@ class VisitationScheduleController extends Controller
                 'errors' => $validator->errors(),
             ], 422);
         }
+
+        // Không gửi visitGroup thì coi là thân thích (trước đây bỏ trống sẽ lách được giới hạn 1 lần/tháng).
+        $visitGroup = $request->input('visitGroup') ?: VisitGroupEnum::INDIVIDUAL->value;
 
         $visitDate = Carbon::parse($request->visitDate);
         $today = Carbon::today();
@@ -80,10 +97,10 @@ class VisitationScheduleController extends Controller
             ->afterLast(' ')
             ->toString();
 
-        $prisoner = Prisoner::query()
+        $candidates = Prisoner::query()
             ->where('prisoner_code', $request->prisoner_code)
             ->get()
-            ->first(function ($prisoner) use ($lastName) {
+            ->filter(function ($prisoner) use ($lastName) {
                 $dbLastName = Str::of($prisoner->username)
                     ->trim()
                     ->afterLast(' ')
@@ -92,13 +109,26 @@ class VisitationScheduleController extends Controller
                 return mb_strtolower($dbLastName) === mb_strtolower($lastName);
             });
 
-
-        if (!$prisoner) {
+        if ($candidates->isEmpty()) {
             return response()->json([
                 'success' => false,
                 'message' => 'Không có phạm nhân trùng khớp.'
             ], 422);
         }
+
+        // Thân thích: SĐT của tài khoản phải nằm trong danh sách SĐT thân nhân của CHÍNH phạm nhân này.
+        if ($visitGroup === VisitGroupEnum::INDIVIDUAL->value) {
+            $candidates = $candidates->filter(fn ($prisoner) => $prisoner->hasPhone($request->user()->phone));
+
+            if ($candidates->isEmpty()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Số điện thoại của bạn không có trong danh sách thân nhân của phạm nhân này.'
+                ], 403);
+            }
+        }
+
+        $prisoner = $candidates->first();
 
         // 5. Mỗi phạm nhân chỉ được gặp 1 lần trong tháng
             
@@ -117,7 +147,7 @@ class VisitationScheduleController extends Controller
             ->exists();
 
         if ($exists 
-            && $request->visitGroup === VisitGroupEnum::INDIVIDUAL->value
+            && $visitGroup === VisitGroupEnum::INDIVIDUAL->value
         ) {
             return response()->json([
                 'success' => false,
@@ -145,7 +175,7 @@ class VisitationScheduleController extends Controller
                 'visitEndTime' => $request->visitEndTime,
                 'pt' => $request->pt,
                 'toPhamNhan' => $request->toPhamNhan,
-                'visitGroup' => $request->visitGroup,
+                'visitGroup' => $visitGroup,
                 'childVisitGroup' => $request->childVisitGroup,
                 'identification' => $request->identification,
                 'reason' => $request->reason,
@@ -187,7 +217,7 @@ class VisitationScheduleController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Có lỗi xảy ra khi tạo lịch thăm' . $e
+                'message' => 'Có lỗi xảy ra khi tạo lịch thăm'
             ], 500);
         }
     }
@@ -219,6 +249,9 @@ class VisitationScheduleController extends Controller
             ->latest()
             ->get();
 
+        // Không trả danh sách SĐT/tên thân nhân khác của phạm nhân cho khách hàng.
+        $schedules->each(fn ($s) => $s->prisoner?->makeHidden(['phones']));
+
         return response()->json($schedules);
     }
 
@@ -231,6 +264,8 @@ class VisitationScheduleController extends Controller
             ->whereDate('visitDate', '>=', Carbon::today())
             ->orderBy('visitDate', 'asc')
             ->get();
+
+        $schedule->each(fn ($s) => $s->prisoner?->makeHidden(['phones']));
 
         if (!$schedule) {
             return response()->json([
@@ -250,7 +285,7 @@ class VisitationScheduleController extends Controller
     public function updateStatus(Request $request, $id)
     {
         $request->validate([
-            'status' => 'required|string',
+            'status' => ['required', 'string', \Illuminate\Validation\Rule::enum(\App\Enums\VisitationScheduleStatusEnum::class)],
         ]);
 
         $schedule = VisitationSchedule::findOrFail($id);

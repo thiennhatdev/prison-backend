@@ -9,9 +9,13 @@ use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
+use App\Exports\Concerns\EscapesSpreadsheetFormulas;
 
-class PrisonerExport implements FromCollection, WithHeadings, ShouldAutoSize
+class PrisonerExport implements FromCollection, WithHeadings, ShouldAutoSize, WithCustomValueBinder
 {
+    use EscapesSpreadsheetFormulas;
+
     public function collection()
     {
         $data = collect();
