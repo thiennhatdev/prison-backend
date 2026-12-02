@@ -149,14 +149,14 @@ class CommerceService
             }
             $payment->update(['status' => 'PAID', 'paid_at' => now()]);
             if ($payment->order_id) {
-                $payment->order()->update(['status' => 'PAYMENT_RECEIVED']);
+                $payment->order()->update(['status' => 'PAYMENT_RECEIVED', 'payment_received_at' => now()]);
             } else {
                 $deposit = $payment->depositRequest()->lockForUpdate()->firstOrFail();
                 PrisonerLedgerEntry::create([
                     'prisoner_id' => $deposit->prisoner_id, 'deposit_request_id' => $deposit->id,
                     'bank_transaction_id' => $transaction->id, 'amount' => $payment->amount,
                 ]);
-                $deposit->update(['status' => 'PAYMENT_RECEIVED']);
+                $deposit->update(['status' => 'PAYMENT_RECEIVED', 'payment_received_at' => now()]);
             }
             $transaction->fill(['status' => 'MATCHED', 'reason' => null])->save();
         }, 3);
@@ -183,7 +183,7 @@ class CommerceService
                 409, 'Tài khoản nhận hoặc số tiền không khớp đơn hàng.');
 
             $payment->update(['status' => 'PAID', 'paid_at' => now()]);
-            $order->update(['status' => 'PAYMENT_RECEIVED']);
+            $order->update(['status' => 'PAYMENT_RECEIVED', 'payment_received_at' => now()]);
             $transaction->update([
                 'payment_id' => $payment->id, 'status' => 'MATCHED', 'reason' => 'MANUALLY_MATCHED',
                 'reconciled_by' => $reviewerId, 'reconciled_at' => now(), 'reconciliation_note' => $note,
@@ -259,7 +259,7 @@ class CommerceService
             if ($payment->order_id) {
                 $order = Order::whereKey($payment->order_id)->lockForUpdate()->firstOrFail();
                 abort_unless($order->status === 'AWAITING_PAYMENT', 409, 'Đơn hàng không còn chờ thanh toán.');
-                $order->update(['status' => 'PAYMENT_RECEIVED']);
+                $order->update(['status' => 'PAYMENT_RECEIVED', 'payment_received_at' => now()]);
             } else {
                 $deposit = DepositRequest::whereKey($payment->deposit_request_id)->lockForUpdate()->firstOrFail();
                 abort_unless($deposit->status === 'AWAITING_PAYMENT'
@@ -269,7 +269,7 @@ class CommerceService
                     'prisoner_id' => $deposit->prisoner_id, 'deposit_request_id' => $deposit->id,
                     'bank_transaction_id' => $transaction->id, 'amount' => $payment->amount,
                 ]);
-                $deposit->update(['status' => 'PAYMENT_RECEIVED']);
+                $deposit->update(['status' => 'PAYMENT_RECEIVED', 'payment_received_at' => now()]);
             }
 
             $payment->update(['status' => 'PAID', 'paid_at' => now()]);
@@ -311,7 +311,7 @@ class CommerceService
                 abort_unless($this->closeVa($payment), 409, 'Thanh toán vừa có thay đổi, vui lòng tải lại.');
             }
             Payment::whereIn('id', $payments->pluck('id'))->update(['status' => 'CANCELLED']);
-            $record->update(['status' => 'CANCELLED']);
+            $record->update(['status' => 'CANCELLED', 'cancelled_at' => now()]);
 
             return $record;
         }, 3);

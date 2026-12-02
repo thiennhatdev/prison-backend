@@ -214,7 +214,7 @@ class CommerceController extends Controller
             if (! in_array($order->status, $allowedFrom, true) || $order->payment?->status !== 'PAID') {
                 throw ValidationException::withMessages(['status' => 'Đơn chưa nhận tiền hoặc trạng thái không hợp lệ.']);
             }
-            $order->update($data);
+            $order->update($data + [$data['status'] === 'PREPARING' ? 'preparing_at' : 'delivered_at' => now()]);
         });
 
         return back()->with('success', 'Đã cập nhật đơn hàng.');
@@ -232,7 +232,7 @@ class CommerceController extends Controller
             if (! in_array($deposit->status, $allowedFrom, true) || $deposit->payment?->status !== 'PAID') {
                 throw ValidationException::withMessages(['status' => 'Yêu cầu lưu ký chưa nhận tiền hoặc trạng thái không hợp lệ.']);
             }
-            $deposit->update($data);
+            $deposit->update($data + [$data['status'] === 'PREPARING' ? 'preparing_at' : 'completed_at' => now()]);
         });
 
         return back()->with('success', 'Đã cập nhật trạng thái lưu ký.');
