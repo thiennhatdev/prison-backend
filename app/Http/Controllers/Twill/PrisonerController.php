@@ -27,7 +27,7 @@ class PrisonerController extends BaseModuleController
     /**
      * This method can be used to enable/disable defaults. See setUpController in the docs for available options.
      */
-    protected ?array $searchColumns = ['username'];
+    protected ?array $searchColumns = ['username', 'prisoner_code'];
 
     protected $defaultOrders = [
         'prisoner_code' => 'asc'
