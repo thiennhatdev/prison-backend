@@ -158,19 +158,30 @@ class CommerceController extends Controller
         return $data;
     }
 
-    public function deposits(Request $request)
+    public function deposits(Request $request, CommerceService $service)
     {
         $filters = $request->validate(['status' => ['sometimes', Rule::in(self::DEPOSIT_STATUSES)]]);
 
         return response()->json(DepositRequest::where('customer_id', $request->user()->id)
             ->whereNull('trashed_at') // admin đã chuyển vào thùng rác thì ẩn khỏi lịch sử
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
-            ->with('payment')->latest()->paginate(20)->withQueryString());
+            ->with('payment')->latest()->paginate(20)->withQueryString()
+            ->through(fn (DepositRequest $deposit) => $this->depositData($deposit, $service)));
     }
 
-    public function deposit(Request $request, int $id)
+    public function deposit(Request $request, int $id, CommerceService $service)
     {
-        return response()->json(['data' => DepositRequest::where('customer_id', $request->user()->id)->with('payment')->findOrFail($id)]);
+        return response()->json(['data' => $this->depositData(
+            DepositRequest::where('customer_id', $request->user()->id)->with('payment')->findOrFail($id), $service)]);
+    }
+
+    /** Cùng cấu trúc payment như đơn hàng (qr_content, expires_in_seconds, zalo_checkout...). */
+    private function depositData(DepositRequest $deposit, CommerceService $service): array
+    {
+        $data = $deposit->toArray();
+        $data['payment'] = $deposit->payment ? $service->paymentData($deposit->payment) : null;
+
+        return $data;
     }
 
     public function cancelOrder(Request $request, int $id, CommerceService $service)
@@ -183,7 +194,7 @@ class CommerceController extends Controller
 
     public function cancelDeposit(Request $request, int $id, CommerceService $service)
     {
-        return response()->json(['data' => $service->cancel($request->user(), 'deposit', $id)->load('payment')]);
+        return response()->json(['data' => $this->depositData($service->cancel($request->user(), 'deposit', $id)->load('payment'), $service)]);
     }
 
     public function renewOrderPayment(Request $request, int $id, CommerceService $service)

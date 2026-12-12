@@ -16,7 +16,7 @@ use Illuminate\Validation\ValidationException;
 
 class CommerceService
 {
-    public function __construct(private SepayVaClient $va)
+    public function __construct(private SepayVaClient $va, private ZaloCheckoutClient $zalo)
     {
     }
 
@@ -159,6 +159,7 @@ class CommerceService
                 $deposit->update(['status' => 'PAYMENT_RECEIVED', 'payment_received_at' => now()]);
             }
             $transaction->fill(['status' => 'MATCHED', 'reason' => null])->save();
+            $this->zalo->syncLater($payment->id);
         }, 3);
     }
 
@@ -188,6 +189,7 @@ class CommerceService
                 'payment_id' => $payment->id, 'status' => 'MATCHED', 'reason' => 'MANUALLY_MATCHED',
                 'reconciled_by' => $reviewerId, 'reconciled_at' => now(), 'reconciliation_note' => $note,
             ]);
+            $this->zalo->syncLater($payment->id);
         }, 3);
     }
 
@@ -282,6 +284,7 @@ class CommerceService
                 'status' => 'MATCHED', 'reason' => 'MANUALLY_APPROVED_EXPIRED',
                 'reconciled_by' => $reviewerId, 'reconciled_at' => now(), 'reconciliation_note' => $note,
             ]);
+            $this->zalo->syncLater($payment->id);
 
             return $payment;
         }, 3);
@@ -312,6 +315,9 @@ class CommerceService
             }
             Payment::whereIn('id', $payments->pluck('id'))->update(['status' => 'CANCELLED']);
             $record->update(['status' => 'CANCELLED', 'cancelled_at' => now()]);
+            foreach ($payments->whereNotNull('zalo_order_id') as $payment) {
+                $this->zalo->syncLater($payment->id); // báo -1 cho yêu cầu thanh toán bên Zalo
+            }
 
             return $record;
         }, 3);
@@ -430,11 +436,18 @@ class CommerceService
             'bank' => $payment->bank, 'acc' => $payment->account_number,
             'amount' => $payment->amount, 'des' => $transferContent,
         ]);
+        // Chuỗi VietQR (EMVCo) để Mini App tự vẽ QR; qr_url giữ lại làm phương án dự phòng.
+        $data['qr_content'] = config('commerce.bank_bin')
+            ? VietQr::payload((string) config('commerce.bank_bin'), (string) $payment->account_number, (int) $payment->amount, $transferContent)
+            : null;
         $data['is_virtual_account'] = (bool) $payment->va_number;
         $data['is_expired'] = $payment->status === 'EXPIRED' || ($payment->status === 'PENDING' && $payment->expires_at->isPast());
         // Số giây còn hiệu lực, app dùng để đếm ngược mà không phụ thuộc múi giờ của máy.
         $data['expires_in_seconds'] = $payment->status === 'PENDING'
             ? max(0, (int) now()->diffInSeconds($payment->expires_at, false)) : 0;
+        // Tham số đã ký cho Payment.createOrder; có khi QR còn hạn và chưa thanh toán (mở lại được nhiều lần).
+        $data['zalo_checkout'] = $this->zalo->enabled() && $payment->status === 'PENDING' && ! $data['is_expired']
+            ? $this->zalo->orderParams($payment) : null;
 
         return $data;
     }

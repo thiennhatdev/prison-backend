@@ -8,9 +8,10 @@ class Payment extends Model
 {
     protected $guarded = ['id'];
 
-    protected $casts = ['expires_at' => 'datetime', 'paid_at' => 'datetime', 'amount' => 'integer'];
+    protected $casts = ['expires_at' => 'datetime', 'paid_at' => 'datetime', 'amount' => 'integer',
+        'zalo_result_code' => 'integer', 'zalo_synced_at' => 'datetime'];
 
-    protected $hidden = ['idempotency_key', 'request_hash', 'sepay_order_id', 'bank_account_number'];
+    protected $hidden = ['idempotency_key', 'request_hash', 'sepay_order_id', 'bank_account_number', 'zalo_last_error'];
 
     /** Trả thời gian trong JSON theo giờ Việt Nam, kèm offset (vd 2026-11-28T09:00:00+07:00). */
     protected function serializeDate(\DateTimeInterface $date): string

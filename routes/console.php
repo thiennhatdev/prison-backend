@@ -10,6 +10,11 @@ Schedule::command('access-logs:prune')
 
 Schedule::command('visitation:expire')
     ->everyFiveMinutes();
+
+// Báo lại trạng thái giao dịch sang Zalo Checkout SDK nếu lần gọi ngay sau thanh toán bị lỗi.
+Schedule::command('zalo:sync-payments')
+    ->everyFiveMinutes()
+    ->withoutOverlapping();
     
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());

@@ -62,6 +62,8 @@ Route::middleware(['web', 'auth:twill_users', 'can:access-admin-operations', 'th
 });
 // SePay authenticates using its own API key, independent of customer tokens.
 Route::post('/webhooks/sepay', \App\Http\Controllers\Api\SepayWebhookController::class);
+// Checkout SDK Server gọi về (xác thực bằng mac / overallMac với private key).
+Route::post('/webhooks/zalo-checkout', [\App\Http\Controllers\Api\ZaloCheckoutController::class, 'callback']);
 Route::middleware(['auth:sanctum', 'role:NEW'])->group(function () {
     $controller = \App\Http\Controllers\Api\CommerceController::class;
     Route::get('/product-categories', [$controller, 'categories']);
@@ -80,4 +82,6 @@ Route::middleware(['auth:sanctum', 'role:NEW'])->group(function () {
     Route::post('/deposit-requests/{id}/cancel', [$controller, 'cancelDeposit'])->whereNumber('id');
     Route::post('/deposit-requests/{id}/renew-payment', [$controller, 'renewDepositPayment'])->whereNumber('id');
     Route::get('/payments/{id}', [$controller, 'payment']);
+    // Lưu orderId do Payment.createOrder (Zalo Checkout SDK) trả về cho thanh toán (mã QR) này.
+    Route::post('/payments/{id}/zalo-order', [\App\Http\Controllers\Api\ZaloCheckoutController::class, 'link'])->whereNumber('id');
 });
