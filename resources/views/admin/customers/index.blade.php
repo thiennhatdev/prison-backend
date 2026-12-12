@@ -156,6 +156,15 @@
             <form method="GET" class="toolbar">
 
                 <input
+                    type="number"
+                    name="id"
+                    min="1"
+                    value="{{ request('id') }}"
+                    placeholder="Nhập ID..."
+                    style="width: 140px;"
+                >
+
+                <input
                     type="text"
                     name="search"
                     value="{{ request('search') }}"
@@ -168,6 +177,16 @@
                 >
                     Tìm kiếm
                 </button>
+
+                @if(request()->filled('id') || request()->filled('search'))
+                    <a
+                        href="{{ url()->current() }}"
+                        class="btn"
+                        style="background:#f3f4f6; color:#374151; text-decoration:none; box-shadow:0 1px 3px rgba(0,0,0,.1);"
+                    >
+                        Xóa lọc
+                    </a>
+                @endif
 
             </form>
 <div style="overflow: auto;">
