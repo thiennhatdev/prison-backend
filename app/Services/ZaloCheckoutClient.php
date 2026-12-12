@@ -95,12 +95,12 @@ class ZaloCheckoutClient
         if (! $this->enabled()) {
             return;
         }
-        dispatch(function () use ($zaloOrderId) {
+        $this->afterResponse(function () use ($zaloOrderId) {
             $message = app(self::class)->postStatus($zaloOrderId, -1);
             if ($message !== null) {
                 Log::warning('Zalo Checkout: không báo được orderId bị thay thế', ['orderId' => $zaloOrderId, 'error' => $message]);
             }
-        })->afterResponse();
+        });
     }
 
     /** Gọi updateOrderStatus. Trả null nếu thành công, ngược lại là thông báo lỗi. */
@@ -130,7 +130,23 @@ class ZaloCheckoutClient
         if (! $this->enabled()) {
             return;
         }
-        DB::afterCommit(fn () => dispatch(fn () => app(self::class)->sync($paymentId))->afterResponse());
+        DB::afterCommit(fn () => $this->afterResponse(fn () => app(self::class)->sync($paymentId)));
+    }
+
+    /**
+     * Chạy sau khi đã trả response (HTTP) hoặc khi lệnh artisan kết thúc.
+     * Không đẩy closure qua queue: serialize closure từng làm tràn bộ nhớ (128MB) và mất lần báo ngay.
+     * Lỗi chỉ ghi log; cron zalo:sync-payments sẽ báo bù.
+     */
+    private function afterResponse(callable $callback): void
+    {
+        app()->terminating(function () use ($callback) {
+            try {
+                $callback();
+            } catch (\Throwable $exception) {
+                Log::warning('Zalo Checkout: lỗi khi báo trạng thái sau response', ['error' => mb_substr($exception->getMessage(), 0, 450)]);
+            }
+        });
     }
 
     public function resultCodeFor(Payment $payment): ?int
