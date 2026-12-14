@@ -156,12 +156,11 @@
             <form method="GET" class="toolbar">
 
                 <input
-                    type="number"
-                    name="id"
-                    min="1"
-                    value="{{ request('id') }}"
-                    placeholder="Nhập ID..."
-                    style="width: 140px;"
+                    type="text"
+                    name="zalo_id"
+                    value="{{ request('zalo_id') }}"
+                    placeholder="Nhập Zalo ID..."
+                    style="width: 220px;"
                 >
 
                 <input
@@ -178,7 +177,7 @@
                     Tìm kiếm
                 </button>
 
-                @if(request()->filled('id') || request()->filled('search'))
+                @if(request()->filled('zalo_id') || request()->filled('search'))
                     <a
                         href="{{ url()->current() }}"
                         class="btn"

@@ -27,8 +27,9 @@ class CustomerController extends Controller
                 ,
             'active_days_count'
         )
-        ->when($request->filled('id'), function ($query) use ($request) {
-            $query->where('customers.id', (int) $request->id);
+        ->when($request->filled('zalo_id'), function ($query) use ($request) {
+            $zaloId = trim($request->zalo_id);
+            $query->where('customers.zalo_id', 'like', "%{$zaloId}%");
         })
         ->when($request->filled('search'), function ($query) use ($request) {
             $search = $request->search;
